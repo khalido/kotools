@@ -1,4 +1,4 @@
-# Handover — 2026-11-19
+# Handover — 2026-11-26
 
 Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's open.
 
@@ -6,11 +6,12 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 - **One agent (2026-11-17, merged to main and pushed 2026-11-18).** `ko ai` absorbed `agent research|repo|tv` as on-demand capabilities; the old names are hidden aliases. Terminal `ko ai` no longer stops at the first narration, piped output keeps the whole answer. Guardrails: $1 budget per run (`--budget`) and big tool results spilled to disk; smart research $12.58 (old agent) → $0.71. Trial and numbers: WORKLOG 2026-11-17.
 - **Gmail inline images (2026-11-18).** ko-built image emails now survive a send from Gmail's web UI: images are named parts with `X-Attachment-Id`. Before, Gmail turned them into links only KO could open, and six Everx emails went out with broken images. Inline images display at most 800px wide. `draft show` prints Markdown (html-to-markdown, as thinker uses), lists inline images apart from attachments, and warns on Gmail-only image links. Tested round trip to KO: Gmail send, ko send, and an edit in Gmail. WORKLOG 2026-11-18.
-- **`ko ai` loop guard:** harness `DetectLoops` at its defaults, with a stderr note. pydantic-ai 2.69 / harness 0.69 are in.
+- **`ko ai` loop guard:** harness `DetectLoops` at its defaults, with a stderr note.
+- **Packages (2026-11-26):** pydantic-ai 2.73 / harness 0.73. 2.70 needed the wrap-up and loop notes as typed capability parts (`WrapUpPart`, harness `LoopNudgePart`). 2.74/2.75 wait on the one-day floor. Keep the floor (KO agreed 2026-11-18); exempt one package with `--exclude-newer-package` when a fix matters.
 
 ## Next, in order
 
-0. **pydantic-ai 2.70 / harness 0.70** cleared the one-day floor on 19 Nov: `uv lock --upgrade`, test, reinstall. It fixes two ReDoS advisories that don't reach ko (no `strip_ansi`, no secret redaction). Keep the floor (KO agreed 2026-11-18); exempt one package with `--exclude-newer-package` when a fix matters.
+0. **Google MCP rule, deadline 1 Feb 2027:** agents must reach Workspace through Google's MCP servers, and agents calling `ko gmail`/`cal`/`drive` over bash are in scope. Plan and sources: `docs/google-mcp.md`. Step 1 (read the MCP tool reference) and step 2 (prototype the Gmail MCP with an `is_agentic` client) come first.
 1. **Closed stdout exits 1 and logs an error for every command** (`ko --help | head`, the commonest agent call). One handler in `cli.py` `main()`: exit 0, skip the error log. Typer/click's EPIPE path is `typer/core.py:359`.
 2. **One agent follow-ups** (`docs/ideas.md` "One agent: follow-ups"): KO's call on tool overlap; prompt caching. Also proposed, not built: `gmail draft send` refuses a draft with Gmail-only image links (gate in the module); silence trafilatura's urllib3 SOCKS DependencyWarning, which prints on every `ko` command.
 3. **Small pre-push leftovers:**
@@ -38,7 +39,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Where things stand
 
-- Python 3.15, pydantic-ai 2.67. The installed `ko` is a uv tool env that ignores `uv lock`; reinstall against the lock: `uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/c.txt && uv tool install --reinstall --compile-bytecode -e . -c /tmp/c.txt` (keep `--compile-bytecode`: agent shells set `PYTHONDONTWRITEBYTECODE=1`).
+- Python 3.15, pydantic-ai 2.73. The installed `ko` is a uv tool env that ignores `uv lock`; reinstall against the lock: `uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/c.txt && uv tool install --reinstall --compile-bytecode -e . -c /tmp/c.txt` (keep `--compile-bytecode`: agent shells set `PYTHONDONTWRITEBYTECODE=1`).
 - koevguide calls `ko yt channel --json`; shape changes there break it.
 - ko vs jaldi split stands: no new gmail/cal features in ko.
 - ops/.venv is Python 3.14 with kotools editable by hand; it breaks on its next rebuild.
