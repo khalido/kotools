@@ -263,7 +263,7 @@ def _flow_stub(monkeypatch, calls):
             calls.append(scopes)
             return cls()
 
-        def run_local_server(self, port=0):
+        def run_local_server(self, port=0, **kw):
             return _FakeCreds(g.SCOPES_READWRITE)
 
     monkeypatch.setattr("google_auth_oauthlib.flow.InstalledAppFlow", _Flow)

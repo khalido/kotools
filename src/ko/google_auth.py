@@ -476,6 +476,16 @@ def _auth_cmd(account: str) -> str:
     return f"ko google auth {account}"
 
 
+# Said before the browser opens: Google's "hasn't verified this app" screen is expected for a
+# personal OAuth client, and unticking a box means ko asks again.
+_CONSENT_NOTE = (
+    "Signing in '{account}' in your browser.\n"
+    "Google will say it hasn't verified this app. That's expected: it's your own ko sign-in, not a "
+    "published app. Choose Continue (or Advanced, then Go to), and leave every box ticked.\n"
+    "The token stays on this machine ({token}); your Cloud project never sees your data."
+)
+
+
 def _run_flow(readonly: bool, account: str, *, explicit: bool = False, reason: str = "") -> Credentials:
     """Browser consent. Reached implicitly (a command found no usable token) it refuses without
     a terminal — an agent would otherwise hang on a callback nobody will click — and says why
@@ -500,7 +510,12 @@ def _run_flow(readonly: bool, account: str, *, explicit: bool = False, reason: s
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     flow = InstalledAppFlow.from_client_secrets_file(str(cf), _scopes(readonly))
-    creds = flow.run_local_server(port=0)
+    print(_CONSENT_NOTE.format(account=account, token=token_file(account)), file=sys.stderr)
+    creds = flow.run_local_server(
+        port=0,
+        authorization_prompt_message="If no browser opened, go to:\n{url}\n",
+        success_message="Signed in to ko. You can close this tab.",
+    )
     _write_token(token_file(account), creds)
     account_email(account)  # learn + stash the address while the token is fresh
     return creds
