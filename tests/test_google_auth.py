@@ -180,10 +180,10 @@ def test_cli_registers_and_unregisters_a_service_account(monkeypatch, tmp_path):
 
 def test_describe_scopes_reads_the_grant_back():
     assert g.describe_scopes(g.SCOPES_READWRITE) == (
-        "read+write: sheets, docs, calendar, gmail (read + drafts), drive · read-only: youtube"
+        "read+write: sheets, docs, calendar, gmail (read + drafts), drive, notebook · read-only: youtube, contacts"
     )
     ro = g.describe_scopes(g.SCOPES_READONLY)
-    assert ro.startswith("read-only: sheets, docs, calendar, gmail, drive, youtube")
+    assert ro.startswith("read-only: sheets, docs, calendar, gmail, drive, youtube, contacts, notebook")
     assert "re-consent" in ro  # a read-only token can't write: say so up front
     # a pre-widen token: per-file drive, flagged as stale rather than reported as "drive"
     old = [s.replace("/drive", "/drive.file") for s in g.SCOPES_READWRITE]
@@ -195,7 +195,7 @@ def test_describe_scopes_reads_the_grant_back():
     # a write token from before YouTube was added: still writes, says how to add the new API
     pre_yt = [s for s in g.SCOPES_READWRITE if "youtube" not in s]
     assert g.describe_scopes(pre_yt).endswith("missing: youtube · re-consent with `ko google auth` to add them")
-    assert g.describe_scopes([]).startswith("missing: sheets, docs, calendar, gmail, drive, youtube")
+    assert g.describe_scopes([]).startswith("missing: sheets, docs, calendar, gmail, drive, youtube, contacts, notebook")
 
 
 def test_account_status_reads_local_files_only(monkeypatch, tmp_path):

@@ -57,6 +57,8 @@ SCOPES_READONLY = [
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/drive.readonly",  # list/read any Drive file (ko drive ls/pull)
     "https://www.googleapis.com/auth/youtube.readonly",  # your own subscriptions/playlists (public data uses GOOGLE_CLOUD_API_KEY)
+    "https://www.googleapis.com/auth/contacts.readonly",  # People API: your contacts
+    "https://www.googleapis.com/auth/notebook.readonly",  # Gemini Notebook (personal accounts only, in preview)
 ]
 SCOPES_READWRITE = [
     "https://www.googleapis.com/auth/spreadsheets",
@@ -67,6 +69,8 @@ SCOPES_READWRITE = [
     "https://www.googleapis.com/auth/gmail.compose",  # create/update/send drafts (NOT gmail.modify)
     "https://www.googleapis.com/auth/drive",  # full Drive (ko drive push, gdocs push into any folder)
     "https://www.googleapis.com/auth/youtube.readonly",  # read-only on both tokens: ko never writes to YouTube
+    "https://www.googleapis.com/auth/contacts.readonly",  # read-only on both tokens, like YouTube
+    "https://www.googleapis.com/auth/notebook",  # Gemini Notebook: create notebooks, add sources
 ]
 
 DEFAULT_ACCOUNT = "default"
@@ -134,6 +138,8 @@ _API_SCOPES = {
     "gmail": ("gmail.readonly", "gmail.compose"),
     "drive": ("drive.readonly", "drive"),
     "youtube": ("youtube.readonly", "youtube"),  # write scope never requested: always reads as read-only
+    "contacts": ("contacts.readonly", "contacts"),  # write scope never requested, as youtube
+    "notebook": ("notebook.readonly", "notebook"),
 }
 
 
