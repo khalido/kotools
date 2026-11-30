@@ -50,13 +50,15 @@ List commands take `-n` or `--n` to bound output (default around 10); both spell
 - `ko tt` (alias `ko todo`) → `ko tt lists`; `ko tt <name>` → `ko tt items <name>`. Anything that isn't `lists`, `items`, `add`, `done` or `search` is a list name.
 - `ko <group> help` → `ko <group> --help`, at group level including nested groups (`ko help`, `ko exa help`, `ko gmail draft help`). After a leaf command `help` is an ordinary argument: `ko hn search help` searches for "help". `--help` works at every level.
 - `ko publish [dir]` → `ko publish up [dir]`. Anything after `publish` that isn't a publish subcommand is a folder or a flag for `up`.
+- `ko contacts <query>` → `ko contacts search <query>`. Anything after `contacts` (skipping `-a`/`--account`) that isn't `ls` or `search` is a search query.
+- `ko notebook ...` ≡ `ko nb ...` (Gemini Notebook).
 - `-h` is a synonym for `--help` everywhere.
 - `ko md-to-pdf` ≡ `ko pdf` (markdown in, PDF out; `ko doc` goes the other way).
 - `ko websearch` ≡ `ko exa search` and `ko webfetch` ≡ `ko fetch`: the `WebSearch`/`WebFetch` names you already know. Same flags, same output; the `exa` group still holds `get` and the search guide (`ko prompt exa`).
 
 ## Auth
 
-Google commands (`gsheets`, `gdocs`, `drive`, `cal`, `gmail`) share one OAuth token per account. Accounts are short tags (`-a sfl`), managed with `ko google` (`auth`, `use`, `accounts`). `ko gmail` names the account it read on stderr. `ko google auth <tag>` grants Sheets, Docs, Drive and Calendar read-write, plus Gmail read and `gmail.compose` for drafts; sending stays opt-in behind `[gmail] allow_send`.
+Google commands (`gsheets`, `gdocs`, `drive`, `cal`, `gmail`, `contacts`, `nb`) share one OAuth token per account. Accounts are short tags (`-a sfl`), managed with `ko google` (`auth`, `use`, `accounts`). `ko gmail`, `ko contacts`, and `ko nb` name the account they read on stderr. `ko google auth <tag>` grants Sheets, Docs, Drive, Calendar and Notebook read-write, Contacts and YouTube read-only, plus Gmail read and `gmail.compose` for drafts; sending stays opt-in behind `[gmail] allow_send`. (`ko nb` requires a personal Gmail account that has opened notebook.google.com once.)
 
 Destructive or outward commands (`gsheets delete-tab`, `gmail draft send`, `gdocs push` over an existing doc, `drive push`, `publish rm`) confirm on a TTY. Non-TTY callers never hang: they exit 2 with a `--yes`/`--force` hint. The only unavoidable interactive step is the one-time OAuth consent.
 

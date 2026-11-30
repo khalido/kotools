@@ -167,6 +167,25 @@ def test_route_publish_up_default():
     assert cli._route(["publish", "--help"]) == ["publish", "--help"]
 
 
+def test_route_contacts_query_default():
+    assert cli._route(["contacts", "alice"]) == ["contacts", "search", "alice"]
+    assert cli._route(["contacts", "-a", "sfl", "alice"]) == ["contacts", "-a", "sfl", "search", "alice"]
+    assert cli._route(["contacts", "--other", "alice"]) == ["contacts", "search", "--other", "alice"]
+    assert cli._route(["contacts", "--json", "alice"]) == ["contacts", "search", "--json", "alice"]
+    assert cli._route(["contacts", "-a", "sfl", "--json", "alice"]) == [
+        "contacts", "-a", "sfl", "search", "--json", "alice"
+    ]
+    assert cli._route(["contacts", "-n", "5", "alice"]) == ["contacts", "search", "-n", "5", "alice"]
+    assert cli._route(["contacts", "--", "ls"]) == ["contacts", "search", "--", "ls"]
+    assert cli._route(["contacts", "--json", "ls"]) == ["contacts", "--json", "ls"]  # never search for "ls"
+    assert cli._route(["contacts", "ls"]) == ["contacts", "ls"]
+    assert cli._route(["contacts", "-a", "sfl", "ls"]) == ["contacts", "-a", "sfl", "ls"]
+    assert cli._route(["contacts", "--help"]) == ["contacts", "--help"]
+    assert cli._route(["contacts", "help"]) == ["contacts", "--help"]
+    assert cli._route(["nb", "help"]) == ["nb", "--help"]
+    assert cli._route(["notebook", "help"]) == ["notebook", "--help"]
+
+
 def test_route_known_command_and_flags_untouched():
     assert cli._route(["exa", "search", "rust"]) == ["exa", "search", "rust"]
     assert cli._route(["--version"]) == ["--version"]

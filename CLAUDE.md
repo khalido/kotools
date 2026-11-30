@@ -31,6 +31,8 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `cal ...` | agenda merged across all Google accounts; `cal use` sets where `cal add` lands (apart from the mail default) |
 | `google auth\|use\|accounts\|rename\|logout` | the one way to sign in / pick Google accounts (short tags, `-a <tag>`) |
 | `gmail ...` | thread-first read + attachments + drafts; replies go to a thread (send opt-in, gated) |
+| `contacts <query>\|ls` | Google Contacts search and list (`--other` for emailed-but-unsaved; People API, read-only; no caching/LLM) |
+| `nb ls\|show\|new\|add\|rename` (`notebook`) | Gemini Notebook: list/show/create/rename notebooks and add URLs, files (≤200 MiB), or stdin (`--fetch` for walled pages); personal Gmail only |
 | `yt <url>\|info\|channel` | transcript (free, cached); `-s` Gemini watches + writes up (cached); batch `info` with transcript excerpt; `channel --since`, Shorts out unless `--shorts` (`GOOGLE_CLOUD_API_KEY`) |
 | `hn` / `hf` / `papers` | HN · HF papers · OpenAlex literature scouting |
 | `x search\|list\|user\|lists` | X search/lists/timelines (pay-per-read) |

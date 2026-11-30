@@ -40,7 +40,7 @@ real money per read**, mind `--n`).
 
 **Google** — `ko gmail` (threads, attachments, drafts; replies go to a thread; **sending is off
 by default**), `ko cal` (agenda merged across accounts, quick-add), `ko gsheets` (read + write), `ko gdocs` (Markdown ↔
-Docs). Accounts are short tags: `ko google accounts` lists them, `-a <tag>` picks one.
+Docs), `ko drive` (mirror/push folders), `ko contacts` (search/list contacts, `--other` for emailed-but-unsaved), `ko nb` (Gemini Notebook: `ls`, `show`, `new`, `add`, `rename`; personal Gmail only). Accounts are short tags: `ko google accounts` lists them, `-a <tag>` picks one.
 
 **Tasks** — `ko tt` / `ko todo` (TickTick: `lists`, `items <list>`, `search`, `add`, `done`).
 Task notes are markdown and render in the app.

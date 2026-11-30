@@ -29,50 +29,16 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Brief: notebook + contacts
 
-Done already (2026-11-30): KO enabled the Gemini Notebook API and the People API in `kotools-500611`. `google_auth.py` requests `contacts.readonly` and `notebook` (`notebook.readonly` under `--readonly`), and `describe_scopes` reports both. No commands exist yet.
+Done (2026-11-30):
+- KO enabled the Gemini Notebook API and the People API in `kotools-500611`. `google_auth.py` requests `contacts.readonly` and `notebook` (`notebook.readonly` under `--readonly`), `describe_scopes` reports both, and `"people": ("people", "v1")` is registered in `_APIS`.
+- Built `src/ko/notebook.py` (`ko nb` / `notebook`: `ls`, `show`, `new`, `add`, `rename`) and `src/ko/contacts.py` (`ko contacts <query>` / `ls`), wired in `cli_google.py`, `cli.py`, and `cli_doctor.py`, with unit + token-gated smoke tests (`tests/test_notebook.py`, `tests/test_contacts.py`).
 
-**Before testing**
-- The Notebook API rejects Workspace accounts with 403 `WORKSPACE_ACCOUNT_NOT_SUPPORTED`. Both signed-in accounts (`kd`, `sfl`) are on a company domain, so sign in KO's personal Gmail under a new tag: `ko google auth <tag>`.
-- That account must have opened notebook.google.com once.
-- If the OAuth app is External and in Testing, its tokens die after 7 days. Add the account as a test user, or publish the app.
-- Contacts work on every account once it re-consents.
-- On the console's Data Access page, adding the two scopes is optional for a Testing app.
+**Verified live (2026-11-30)**
+- `ko nb -a home` (`khalid.omar@gmail.com`): `ls`, `show <title>`, `new`, `rename`, `add` (URL + dedupe + local file via `UploadSource` + stdin Markdown + 2s polling to `ACTIVE`) all pass end-to-end. (Delete `"ko nb test verified (safe to delete)"` in notebook.google.com UI when convenient.)
+- `ko contacts -a home`: `ls`, bare `<query>` search, and `--other` (both `ls --other` and `<query> --other`) all pass live against People API (`people.googleapis.com` enabled on project `773767665024`).
 
-**`ko nb` (alias for `notebook`), new module `src/ko/notebook.py`**
-- **Calls.** REST at `https://notebook.googleapis.com/v1` through `google.auth.transport.requests.AuthorizedSession(google_auth.get_credentials(readonly, account))`.
-  - There's no discovery doc in the client library, so don't add it to `_APIS`.
-  - `x-goog-user-project` is only needed for gcloud ADC tokens; ko's own client doesn't need it.
-- **Docs.** https://developers.google.com/notebook/docs (each page has a `.md.txt` twin).
-  - Methods: notebooks create, get, list (`filter=notebook.is_owner = true`), patch the display name; sources create, upload, get, list.
-  - No delete, no Drive URLs and no querying yet (roadmap).
-- **Commands, basic first:**
-  - `ko nb ls`: notebooks (title, created, id).
-  - `ko nb show <notebook>`: sources (title, type, URL, state).
-  - `ko nb new "<title>"`.
-  - `ko nb add <notebook> <url|file|->...`:
-    - a public URL goes in as `web_content` (YouTube too);
-    - a local file goes through `UploadSource` at `/upload/v1/{parent}/sources:upload`, up to 200 MiB;
-    - `-` takes stdin as `text_content` Markdown;
-    - add `--fetch` to push a walled page through `ko fetch` and add the Markdown, since Notebook can't read logins or paywalls;
-    - skip a URL already in the notebook (`originalUrl`);
-    - poll `GET {source}` every 2s until `ACTIVE` or `FAILED`, and name every failure.
-- **Lookup.** `<notebook>` takes a name or an id, matched like `gsheets` aliases.
-- **Limits** (fail loud, don't clamp):
-  - 20 source adds a minute per user; retry 429 with backoff.
-  - Sources per notebook: 50 free, 300 Pro.
-  - 1 MB of inline text.
-- **Agent rule.** The Workspace MCP rule doesn't cover personal Notebook. Notebook also has its own MCP server at `https://notebook.googleapis.com/mcp` if an agent wants it directly.
-
-**`ko contacts`, new module `src/ko/contacts.py`**
-- **Calls.** People API through `google_auth.service("people", ...)`: add `"people": ("people", "v1")` to `_APIS`.
-- **Commands, basic first:**
-  - `ko contacts <query>`: `people.searchContacts` with `readMask=names,emailAddresses,phoneNumbers,organizations`. Google recommends sending one warm-up request with an empty query first.
-  - `ko contacts ls`: `people.connections.list`.
-  - `--json`; `-a <tag>` picks the account.
-- **Later.** "Other contacts" (people you've emailed but never saved) need `contacts.other.readonly`, a new scope and a re-consent. jaldi's contacts sync asked about this on 2026-11-21.
-- **Privacy.** Output holds personal data, so no LLM calls and no caching to disk.
-
-**For both:** follow CLAUDE.md "Adding a subcommand". `_die_from` maps a 403 to a clean error naming the fix (personal account, opened notebook.google.com, re-consent). Smoke tests skip without a token. Each command needs a CHANGELOG line and a row in CLAUDE.md's command table.
+**Still to do**
+- Re-consent `kd` / `sfl` (`ko google auth kd` / `sfl`) whenever you want `contacts`, `other-contacts`, and `youtube` on those accounts too.
 
 ## Waiting on KO
 

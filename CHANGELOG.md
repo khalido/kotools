@@ -14,6 +14,8 @@ Cut a release with the repo's `/release` skill.
 ## [Unreleased]
 
 ### Added
+- `ko nb ls|show|new|add|rename` (alias `notebook`): Gemini Notebook REST v1 client over the shared OAuth token (personal Gmail accounts only). Look up notebooks by title or ID; add public/YouTube URLs (deduped against existing `originalUrl`), local files up to 200 MiB via `UploadSource`, stdin (`-`) as Markdown, or walled URLs via `--fetch`; retries 429s with backoff and polls every 2s until `ACTIVE` or `FAILED`.
+- `ko contacts <query>` and `ko contacts ls`: read-only Google Contacts search (with People API cache warm-up) and listing (`--other` includes/lists Other contacts via `contacts.other.readonly`), TSV or `--json`, no disk caching or LLM calls.
 - `ko book "<title>"`: which book it is (Open Library) and its critical reviews (Exa); `ko tv "<title>" -r` adds critics' reviews to the movie/TV card, using TMDB's exact title and year.
 - `ko movie <title>`: `ko tv` limited to films; `ko movie --now` lists what's in Australian cinemas. The TMDB token is also read from `TMDB_TOKEN`.
 - `ko tv` / `ko movie` cards add the Australian classification, runtime, genres, director or creators, top cast, Australian cinema and digital release dates (or series status, seasons and next episode), and the official trailer. `[tmdb] my_providers` in config.toml lists your services first, marked ✓.

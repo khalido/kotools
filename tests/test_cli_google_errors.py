@@ -13,10 +13,12 @@ from typer.testing import CliRunner
 
 from ko import cli_google, google_auth
 from ko.cli import app
+from ko.contacts import ContactsError
 from ko.gcal import CalError
 from ko.gdocs import DocsError
 from ko.gdrive import DriveError
 from ko.gsheets import SheetsError
+from ko.notebook import NotebookError
 
 _TABS = [cli_google.gdocs_mod.TabInfo(0, "Acme", "t.0", 0)]
 
@@ -56,11 +58,18 @@ _CASES = [
     (["cal", "find", "x"], None, ("gcal_mod", "merged"), CalError),
     (["cal", "add", "T", "today"], None, ("gcal_mod", "add_target"), CalError),
     (["cal", "use", "work"], None, ("gcal_mod", "set_add_target"), CalError),
+    (["contacts", "search", "alice"], None, ("contacts_mod", "search"), ContactsError),
+    (["contacts", "ls"], None, ("contacts_mod", "list_contacts"), ContactsError),
+    (["nb", "ls"], None, ("notebook_mod", "list_notebooks"), NotebookError),
+    (["nb", "show", "N"], None, ("notebook_mod", "resolve_notebook"), NotebookError),
+    (["nb", "new", "T"], None, ("notebook_mod", "create_notebook"), NotebookError),
+    (["nb", "rename", "N", "New"], None, ("notebook_mod", "resolve_notebook"), NotebookError),
+    (["nb", "add", "N", "https://example.com"], None, ("notebook_mod", "resolve_notebook"), NotebookError),
 ]
 
 # commands whose error honours --json
 _JSON = {("gsheets", "info"), ("gsheets", "tabs"), ("gsheets", "get"), ("cal", "find"), ("gsheets", "find"), ("gdocs", "tabs"), ("gdocs", "comments"),
-         ("cal", "day"), ("cal", "add")}
+         ("cal", "day"), ("cal", "add"), ("contacts", "search"), ("contacts", "ls"), ("nb", "ls"), ("nb", "show"), ("nb", "new"), ("nb", "rename"), ("nb", "add")}
 
 
 def _http_error() -> HttpError:
@@ -83,8 +92,11 @@ def _run(monkeypatch, argv, stdin, target, exc, as_json=False):
 
 
 def _stderr_error(r) -> str:
-    """The error line: stderr minus cal's `# cal: <accounts>` banner."""
-    return "".join(ln for ln in r.stderr.splitlines(keepends=True) if not ln.startswith("# cal:"))
+    """The error line: stderr minus account/context `# ...:` banners."""
+    return "".join(
+        ln for ln in r.stderr.splitlines(keepends=True)
+        if not ln.startswith(("# cal:", "# contacts:", "# nb:", "# notebook:"))
+    )
 
 
 @pytest.mark.parametrize(("argv", "stdin", "target", "cls"), _CASES, ids=lambda v: " ".join(v) if isinstance(v, list) else None)
@@ -148,3 +160,13 @@ def test_put_rejects_non_object_json(monkeypatch):
     assert r.stderr.startswith("`put` expects a JSON object")
     r = CliRunner().invoke(app, ["gsheets", "put", "S"], input="{nope")
     assert r.exit_code == 1 and "Expecting property name" in r.stderr
+
+
+def test_refresh_error_is_mapped_to_auth_with_fix(monkeypatch):
+    from google.auth.exceptions import RefreshError
+
+    monkeypatch.setattr(google_auth, "active_account", lambda: "home")
+    r = _run(monkeypatch, ["nb", "ls"], None, ("notebook_mod", "list_notebooks"), RefreshError("revoked"), as_json=True)
+    assert r.exit_code == 1
+    err = json.loads(_stderr_error(r))
+    assert err["code"] == "auth" and err["fix"] == "ko google auth home"

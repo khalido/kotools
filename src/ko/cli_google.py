@@ -1,4 +1,4 @@
-"""Google cluster CLI commands: gsheets, gdocs, drive, cal, gmail."""
+"""Google cluster CLI commands: gsheets, gdocs, drive, cal, gmail, contacts, nb."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from . import config, google_auth
 from ._cli_shared import (
     _die,
     _emit_json,
+    _fmt_day,
     _no_results,
     _reject_group_flags,
     _tsv_cell,
@@ -26,11 +27,13 @@ from ._cli_shared import (
     lazy,
 )
 
+contacts_mod = lazy("contacts")
 gcal_mod = lazy("gcal")
 gdocs_mod = lazy("gdocs")
 gdrive_mod = lazy("gdrive")
 gmail_mod = lazy("gmail")
 gsheets_mod = lazy("gsheets")
+notebook_mod = lazy("notebook")
 
 
 def _http_error_msg(e: HttpError) -> str:
@@ -60,6 +63,18 @@ def _google_errors(as_json: bool = False):
         raise
     except google_auth.NETWORK_ERRORS as e:
         _die(f"network error talking to Google: {e}", as_json=as_json, code="network")
+    except Exception as e:
+        from google.auth.exceptions import RefreshError
+
+        if isinstance(e, RefreshError):
+            acct = google_auth.active_account()
+            _die(
+                f"token for '{acct}' couldn't refresh ({e})",
+                as_json=as_json,
+                code="auth",
+                fix=f"ko google auth {acct}",
+            )
+        raise
 
 
 class _GoogleTyper(typer.Typer):
@@ -146,12 +161,31 @@ drive_app = _GoogleTyper(
 )
 app.add_typer(drive_app, name="drive")
 
+contacts_app = _GoogleTyper(
+    help=(
+        "Search and list Google Contacts (account from `ko google`). `ko contacts <query>` "
+        "searches; `ko contacts ls` lists all (`--other` for emailed-but-unsaved)."
+    ),
+    no_args_is_help=True,
+)
+app.add_typer(contacts_app, name="contacts")
+
+nb_app = _GoogleTyper(
+    help=(
+        "Gemini Notebook (alias: `notebook`; personal Gmail account from `ko google`). "
+        "Commands: `ls`, `show <notebook>`, `new \"<title>\"`, `add <notebook> <url|file|->...`, `rename`."
+    ),
+    no_args_is_help=True,
+)
+app.add_typer(nb_app, name="nb")
+app.add_typer(nb_app, name="notebook", hidden=True)
+
 
 # --- ko google: the one way to sign in, pick and name accounts (one token per account) ---
 
 google_app = _GoogleTyper(
     help=(
-        "Google accounts, shared by gsheets/gdocs/drive/cal/gmail. `auth <name>` signs one in "
+        "Google accounts, shared by gsheets/gdocs/drive/cal/gmail/contacts/nb. `auth <name>` signs one in "
         "under a short tag (`home`, `sfl`); `use <name>` makes it the default; `-a <name>` on any "
         "Google command picks one for that call."
     ),
@@ -1789,3 +1823,234 @@ def drive_push(
     res = gdrive_mod.push(src, folder, force=force)
     rows, payload = _push_rows(res)
     _emit_sync(rows, f"uploaded {len(res.created)} new + {len(res.updated)} changed", as_json, payload)
+
+
+# --- contacts commands ---
+
+
+def _emit_contacts(people, as_json: bool, empty_note: str) -> None:
+    if not people:
+        _no_results(empty_note, as_json)
+    if as_json:
+        _emit_json(people)
+        return
+    for p in people:
+        org = f"{p.org} ({p.title})" if p.org and p.title else (p.org or p.title)
+        typer.echo(
+            "\t".join(
+                _tsv_cell(v)
+                for v in (p.name, ", ".join(p.emails), ", ".join(p.phones), org)
+            )
+        )
+
+
+@contacts_app.callback()
+def _contacts_account(
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """Pick the Google account for this command."""
+    _set_account(account)
+
+
+@contacts_app.command("search")
+def contacts_search(
+    query: list[str] = typer.Argument(..., help="name, email, phone, or org to search for"),
+    n: int = typer.Option(10, "-n", "--n", help="max matches per source (default 10, max 30)"),
+    other: bool = typer.Option(
+        False, "--other", help="also search Other contacts (people you've emailed but never saved)"
+    ),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
+) -> None:
+    """Search Google Contacts (also bare `ko contacts <query>`). TSV: name, emails, phones, org."""
+    _set_account(account)
+    typer.echo(f"# contacts: {account_banner()}", err=True)
+    q = " ".join(query).strip()
+    try:
+        people = contacts_mod.search(q, n=n, include_other=other)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    _emit_contacts(people, as_json, f"no contacts matching {q!r}")
+
+
+@contacts_app.command("ls")
+def contacts_ls(
+    n: int = typer.Option(50, "-n", "--n", help="max contacts (default 50; 0 = all)"),
+    other: bool = typer.Option(
+        False, "--other", help="list Other contacts (people you've emailed but never saved)"
+    ),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
+) -> None:
+    """List saved Google Contacts (or `--other` for emailed-but-unsaved). TSV: name, emails, phones, org."""
+    _set_account(account)
+    typer.echo(f"# contacts: {account_banner()}", err=True)
+    try:
+        people = contacts_mod.list_other(n=n) if other else contacts_mod.list_contacts(n=n)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    _emit_contacts(people, as_json, "no other contacts" if other else "no contacts")
+
+
+# --- nb (Gemini Notebook) commands ---
+
+_NB_HELP = "notebook title (exact or unique substring), ID, resource name, or URL"
+
+
+@nb_app.callback()
+def _nb_account(
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """Pick the Google account for this command (must be a personal Gmail account)."""
+    _set_account(account)
+
+
+@nb_app.command("ls")
+def nb_ls(
+    n: int = typer.Option(0, "-n", "--n", help="max notebooks (0 = all)"),
+    include_shared: bool = typer.Option(False, "--all", help="include shared notebooks (default: owned only)"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
+) -> None:
+    """List Gemini Notebooks (TSV: title, created, id)."""
+    _set_account(account)
+    typer.echo(f"# nb: {account_banner()}", err=True)
+    try:
+        notebooks = notebook_mod.list_notebooks(owned_only=not include_shared, n=n)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    if not notebooks:
+        _no_results("no notebooks", as_json)
+    if as_json:
+        _emit_json(notebooks)
+        return
+    for nb in notebooks:
+        typer.echo(
+            "\t".join(_tsv_cell(v) for v in (nb.title, _fmt_day(nb.created), nb.id))
+        )
+
+
+@nb_app.command("show")
+def nb_show(
+    notebook: str = typer.Argument(..., help=_NB_HELP),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
+) -> None:
+    """List sources in a notebook (TSV: title, type, url, state)."""
+    _set_account(account)
+    typer.echo(f"# nb: {account_banner()}", err=True)
+    nb = notebook_mod.resolve_notebook(notebook)
+    typer.echo(f"# notebook: {nb.title} ({nb.id})", err=True)
+    sources = notebook_mod.list_sources(nb.id)
+    if not sources:
+        _no_results(f"no sources in {nb.title!r}", as_json)
+    if as_json:
+        _emit_json(sources)
+        return
+    for s in sources:
+        typer.echo(
+            "\t".join(_tsv_cell(v) for v in (s.title, s.kind, s.url, s.state))
+        )
+
+
+@nb_app.command("new")
+def nb_new(
+    title: str = typer.Argument(..., help="notebook title"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit the created notebook as JSON"),
+) -> None:
+    """Create a Gemini Notebook; prints the new notebook id."""
+    _set_account(account)
+    typer.echo(f"# nb: {account_banner()}", err=True)
+    try:
+        nb = notebook_mod.create_notebook(title)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    typer.echo(f"created: {nb.title} ({nb.id})", err=True)
+    if as_json:
+        _emit_json(nb)
+    else:
+        typer.echo(nb.id)
+
+
+@nb_app.command("rename")
+def nb_rename(
+    notebook: str = typer.Argument(..., help=_NB_HELP),
+    title: str = typer.Argument(..., help="new notebook title"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit the updated notebook as JSON"),
+) -> None:
+    """Rename a Gemini Notebook; prints its id."""
+    _set_account(account)
+    typer.echo(f"# nb: {account_banner()}", err=True)
+    if not title.strip():
+        _die("notebook title cannot be empty", as_json=as_json, code="usage")
+    nb = notebook_mod.resolve_notebook(notebook)
+    try:
+        updated = notebook_mod.rename_notebook(nb.id, title)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    typer.echo(f"renamed: {nb.title!r} → {updated.title!r} ({updated.id})", err=True)
+    if as_json:
+        _emit_json(updated)
+    else:
+        typer.echo(updated.id)
+
+
+@nb_app.command("add")
+def nb_add(
+    notebook: str = typer.Argument(..., help=_NB_HELP),
+    targets: list[str] = typer.Argument(..., help="URL(s), local file(s), or `-` for Markdown from stdin"),
+    fetch_urls: bool = typer.Option(
+        False, "--fetch", help="push URLs through `ko fetch` and add as Markdown (for logins/paywalls)"
+    ),
+    title: str = typer.Option(None, "--title", "-t", help="display name (single source only)"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit JSON results instead of TSV"),
+) -> None:
+    """Add URL(s), local file(s) (up to 200 MiB), or stdin (`-`) to a notebook and wait until ready."""
+    _set_account(account)
+    typer.echo(f"# nb: {account_banner()}", err=True)
+    if targets.count("-") > 1:
+        _die("`-` (stdin) can only be passed once", as_json=as_json, code="usage")
+    if title and len(targets) > 1:
+        _die("--title can only be used when adding a single source", as_json=as_json, code="usage")
+    stdin_text = sys.stdin.read() if "-" in targets else None
+    nb = notebook_mod.resolve_notebook(notebook)
+    typer.echo(f"# notebook: {nb.title} ({nb.id})", err=True)
+    try:
+        results = notebook_mod.add_sources(
+            nb.id,
+            targets,
+            stdin_text=stdin_text,
+            fetch_urls=fetch_urls,
+            title=title,
+        )
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+
+    if as_json:
+        _emit_json(results)
+    else:
+        for r in results:
+            src = r.source
+            typer.echo(
+                "\t".join(
+                    _tsv_cell(v)
+                    for v in (
+                        r.status,
+                        src.title if src else r.target,
+                        src.kind if src else "",
+                        src.id if src else "",
+                    )
+                )
+            )
+
+    failed = [r for r in results if r.status == "failed"]
+    for r in results:
+        if r.status == "skipped":
+            typer.echo(f"skipped {r.target}: {r.error}", err=True)
+        elif r.status == "failed":
+            typer.echo(f"FAILED {r.target}: {r.error}", err=True)
+    if failed:
+        raise typer.Exit(1)

@@ -132,6 +132,8 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("flight names", "airline names for `ko flight` (OAG Master Data)", "OAG_MASTER_DATA_KEY (optional)", _key_status("OAG_MASTER_DATA_KEY") if config.key_source("OAG_MASTER_DATA_KEY") else ("– optional", "yellow")),
         ("gsheets", "read & write Google Sheets", "OAuth client + token", google),
         ("gdocs/cal/gmail", "Google Docs/Calendar/Gmail (shares gsheets token; gmail read + drafts, send config-gated)", "OAuth client + token (same as gsheets)", google),
+        ("contacts", "Google Contacts search & list (People API, read-only)", "OAuth client + token (re-consent for contacts.readonly)", google),
+        ("nb", "Gemini Notebook: list, show, create, add sources", "OAuth client + token (personal Gmail only; open notebook.google.com once)", google),
         ("mcp", "inspect/call MCP servers by name or url", "~/.config/ko/mcp.json", _mcp_status()),
         ("billing", "balance + usage across paid services (AI Gateway, OpenRouter)", "VERCEL_AI_GATEWAY_API_KEY", _key_status("VERCEL_AI_GATEWAY_API_KEY")),
         ("telemetry", "LLM traces → PostHog (opt-in, metadata-only by default)", "[telemetry] enabled + POSTHOG_API_KEY", _telemetry_status()),

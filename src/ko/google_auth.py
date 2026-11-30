@@ -58,6 +58,7 @@ SCOPES_READONLY = [
     "https://www.googleapis.com/auth/drive.readonly",  # list/read any Drive file (ko drive ls/pull)
     "https://www.googleapis.com/auth/youtube.readonly",  # your own subscriptions/playlists (public data uses GOOGLE_CLOUD_API_KEY)
     "https://www.googleapis.com/auth/contacts.readonly",  # People API: your contacts
+    "https://www.googleapis.com/auth/contacts.other.readonly",  # People API: Other contacts (emailed, not saved)
     "https://www.googleapis.com/auth/notebook.readonly",  # Gemini Notebook (personal accounts only, in preview)
 ]
 SCOPES_READWRITE = [
@@ -70,6 +71,7 @@ SCOPES_READWRITE = [
     "https://www.googleapis.com/auth/drive",  # full Drive (ko drive push, gdocs push into any folder)
     "https://www.googleapis.com/auth/youtube.readonly",  # read-only on both tokens: ko never writes to YouTube
     "https://www.googleapis.com/auth/contacts.readonly",  # read-only on both tokens, like YouTube
+    "https://www.googleapis.com/auth/contacts.other.readonly",  # read-only: Other contacts (emailed, not saved)
     "https://www.googleapis.com/auth/notebook",  # Gemini Notebook: create notebooks, add sources
 ]
 
@@ -139,6 +141,7 @@ _API_SCOPES = {
     "drive": ("drive.readonly", "drive"),
     "youtube": ("youtube.readonly", "youtube"),  # write scope never requested: always reads as read-only
     "contacts": ("contacts.readonly", "contacts"),  # write scope never requested, as youtube
+    "other-contacts": ("contacts.other.readonly", "contacts.other"),  # read-only: people emailed but never saved
     "notebook": ("notebook.readonly", "notebook"),
 }
 
@@ -406,6 +409,21 @@ def _scopes(readonly: bool) -> list[str]:
     return SCOPES_READONLY if readonly else SCOPES_READWRITE
 
 
+# Consumer-only scopes that service accounts cannot use (Google's SA JWT exchange can reject
+# preview/consumer scopes with `invalid_scope`, breaking Sheets/Docs/Drive SA profiles).
+_SA_EXCLUDED_SCOPES = frozenset(
+    {
+        "https://www.googleapis.com/auth/notebook",
+        "https://www.googleapis.com/auth/notebook.readonly",
+        "https://www.googleapis.com/auth/contacts.other.readonly",
+    }
+)
+
+
+def _sa_scopes(readonly: bool) -> list[str]:
+    return [s for s in _scopes(readonly) if s not in _SA_EXCLUDED_SCOPES]
+
+
 # Present only in the read+write set, so its presence in a token's granted scopes = "can write".
 _WRITE_MARKER_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 _DRIVE_RW = "https://www.googleapis.com/auth/drive"
@@ -544,7 +562,7 @@ def get_credentials(
         from google.oauth2 import service_account
 
         return service_account.Credentials.from_service_account_file(
-            str(sa), scopes=_scopes(readonly)
+            str(sa), scopes=_sa_scopes(readonly)
         )
     creds, reason = _check_cached(readonly, account)
     if creds is not None:
@@ -573,6 +591,7 @@ _APIS = {
     "calendar": ("calendar", "v3"),
     "gmail": ("gmail", "v1"),
     "drive": ("drive", "v3"),
+    "people": ("people", "v1"),
 }
 
 

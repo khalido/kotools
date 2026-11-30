@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 # The root Typer app — imported by all group modules so they can self-register.
 app = typer.Typer(
     help="ko — Ko's opinionated CLI: web/papers (exa, fetch, arxiv, hf, papers, hn), "
-    "Google (gsheets, gdocs, cal, gmail), llm/agents, publish, and more. `ko doctor` for setup.",
+    "Google (gsheets, gdocs, drive, cal, gmail, contacts, nb), llm/agents, publish, and more. `ko doctor` for setup.",
     no_args_is_help=True,
     # Agents drive ko over bash: a clean one-line error on stderr + exit 1 is parseable;
     # Typer's default colorized multi-frame traceback box is not. We catch expected errors

@@ -25,7 +25,7 @@ from ._cli_shared import (  # noqa: F401 — re-exported for tests
 from .cli_ai import publish_app, tt_app  # needed by main()'s bare-arg dispatcher
 
 # Re-export group-local helpers that tests import via ko.cli
-from .cli_google import _norm_block, _parse_cells, _short_from  # noqa: F401
+from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # noqa: F401
 from .cli_web import x_app, yt_app  # needed by main()'s bare-arg dispatcher
 from .refs import DEFAULT_JOBS as REFS_JOBS
 
@@ -359,6 +359,39 @@ def _route(args: list[str]) -> list[str]:
         # but leave subcommands and `--help` to the group.
         if not args[1:] or (args[1] not in pub_known and args[1] not in ("--help", "-h")):
             args.insert(1, "up")
+    elif args[0] == "contacts":
+        c_known = {c.name for c in contacts_app.registered_commands}
+        if "--help" in args[1:] or "-h" in args[1:]:
+            return args
+        # `ko contacts [-a tag] [--other] [--json] [-n N] <query...>` -> insert `search` after
+        # group-level `-a/--account` flags; leave explicit subcommands (`ls`, `search`) alone.
+        i = 1
+        while i < len(args):
+            if args[i] in ("-a", "--account"):
+                i += 2
+            elif args[i].startswith("--account="):
+                i += 1
+            else:
+                break
+        insert_at = i
+        j = i
+        saw_ddash = False
+        while j < len(args):
+            tok = args[j]
+            if tok in ("-a", "--account", "-n", "--n"):
+                j += 2
+            elif tok.startswith(("--account=", "--n=")) or tok in ("--other", "--json"):
+                j += 1
+            elif tok == "--":
+                saw_ddash = True
+                j += 1
+                break
+            elif tok.startswith("-"):
+                j += 1
+            else:
+                break
+        if j < len(args) and (saw_ddash or args[j] not in c_known):
+            args.insert(insert_at, "search")
     return args
 
 
