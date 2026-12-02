@@ -18,9 +18,9 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `exa search\|get` (`websearch`/`webfetch`) | semantic web search + URL→markdown |
 | `fetch <url>...` | URL→markdown, deterministic routing (arxiv/yt/pdf/doi/reddit/wikipedia/walls→archives); alias `webfetch` |
 | `sum [url\|file...]` | fetch + summarize in one move; stdin-aware |
-| `llm "<prompt>"` | one-shot LLM; `-f` attaches anything, `-x` extracts code, `--schema` constrains JSON |
+| `llm "<prompt>"` | one-shot LLM; `-f` attaches source-tagged files/dirs/URLs/media, `-x` extracts code, `--schema` takes a file, JSON, or inline DSL (`'[title, score int]'`) |
 | `decide "<question>"` (alias `judge`) | typed answer with probabilities (Jev): yes/no, `--choice`, `--score`, `--tags`; guide `ko prompt decide` |
-| `models [info <name>...]` | model strings usable with `-m`; `info` = newest matching gateway model: price, hosts' speed, top HN threads + best comment (no LLM); several names = one comparison table |
+| `models [info] [<name>...]` | list models usable with `-m` (`-m` also fuzzy-matches newest gateway model + `[llm.aliases]`); `<name>...` = newest matching model: price, hosts' speed, top HN threads + best comment (several = comparison table) |
 | `pkg info <name>...` | npm/PyPI package: latest + date (and what the release-age floor picks), version in this repo, advisories, stars, last push, release notes head (deps.dev + registry + GitHub, no key) |
 | `doc <file>` | PDF/Office/image → text (liteparse); pages with no text layer OCR'd via `ocr` (DeepSeek on the gateway; stops first over 50 pages or $0.25; `-e vision` free on a Mac) |
 | `ocr serve` | liteparse OCR server on 127.0.0.1:8828 for other projects (`--ocr-server-url`) |

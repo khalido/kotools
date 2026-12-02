@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -85,17 +86,55 @@ def model_for(tier: str) -> str:
 _OPENROUTER_SYSTEMONE = "https://openrouter.ai/api"  # OpenRouter's /v1/systemone, TypeSafe's API shape
 
 
+def _catalog_entries() -> list[dict]:
+    """Cached gateway language-model metadata for fuzzy `-m` matching, falling back to MODELS."""
+    refresh_catalog("vercel")
+    entries = _catalog("vercel").get("entries")
+    if entries:
+        return entries
+    return [{"id": mid, "name": mid, "type": "language", "released": 0} for mid in MODELS]
+
+
+def resolve_name(model: str, _seen: frozenset[str] = frozenset()) -> str:
+    """Resolve a tier (`basic|medium|smart`), `[llm.aliases]` shortcut, or fuzzy name (`glm`,
+    `kimi`, `sonnet 5.5`) to a `provider:model` string. Explicit `provider:model`, `jev`, and
+    pydantic-ai's `test` sentinel pass through unchanged. Fuzzy queries pick the newest matching
+    Vercel AI Gateway language model (same matcher as `ko models info`)."""
+    orig = model.strip()
+    if orig == "test" or orig == "jev" or orig.startswith("typesafe:"):
+        return orig
+    if orig in TIERS:  # `-m basic|medium|smart`
+        orig = model_for(orig)
+    aliases = config.get("llm", "aliases")
+    if isinstance(aliases, dict) and orig in aliases:
+        if orig in _seen:
+            raise config.ConfigError(f"circular model alias in [llm.aliases]: {orig!r}")
+        target = str(aliases[orig]).strip()
+        return resolve_name(target, _seen | {orig}) if target != orig else target
+    if ":" in orig or orig in ("test", "jev"):
+        return orig
+    if orig in MODELS:
+        return f"vercel:{orig}"
+    hits = match(orig, _catalog_entries())
+    if not hits:
+        raise LookupError(f"no gateway model matches {orig!r} — `ko models | grep -i <word>` lists them all")
+    picked = hits[0]["id"]
+    if orig != picked:
+        print(f"[model: {orig} → {picked}]", file=sys.stderr)
+    return f"vercel:{picked}"
+
+
 def resolve(model: str | Model, fresh: bool = False) -> str | Model:
-    """A model string → what Agent.run takes. A tier name (basic/medium/smart) is its model; `vercel:` gets its ModelSpec (host order,
-    settings) and the key check; `jev` / `typesafe:` get their provider; anything else (or a
-    Model) passes through. `fresh`: a gateway model with its own HTTP client, not the cached
-    one — the client is tied to the event loop that first used it (ocr.Model).
+    """A model string → what Agent.run takes. A tier name (basic/medium/smart), alias, or fuzzy
+    name (`glm`, `kimi`, `sonnet 5.5`) resolves to its model; `vercel:` gets its ModelSpec
+    (host order, settings) and the key check; `jev` / `typesafe:` get their provider; anything
+    else (or a Model) passes through. `fresh`: a gateway model with its own HTTP client, not the
+    cached one — the client is tied to the event loop that first used it (ocr.Model).
     Also the telemetry hook: every model call passes here, so opt-in tracing starts here."""
     telemetry.setup()
     if not isinstance(model, str):
         return model
-    if model in TIERS:  # `-m basic|medium|smart`
-        model = model_for(model)
+    model = resolve_name(model)
     if model.startswith("vercel:"):
         build = _gateway_model.__wrapped__ if fresh else _gateway_model
         return build(model.removeprefix("vercel:"))
@@ -259,7 +298,8 @@ def refresh_catalog(provider: str, ttl: int = _CATALOG_TTL, *, force: bool = Fal
     path = _catalog_file(provider)
     if not force:
         try:
-            if path.stat().st_mtime > time.time() - ttl:
+            # Re-fetch once if an older vercel cache predates `entries` (needed for fuzzy -m).
+            if path.stat().st_mtime > time.time() - ttl and (provider != "vercel" or "entries" in _catalog(provider)):
                 return cached_models(provider)
         except OSError:
             pass
@@ -279,6 +319,15 @@ def refresh_catalog(provider: str, ttl: int = _CATALOG_TTL, *, force: bool = Fal
             for m in data
             if {"input", "output"} <= (m.get("pricing") or {}).keys()  # language models; image/video price differently
         }
+        out["entries"] = [
+            {
+                "id": m["id"],
+                "name": m.get("name") or "",
+                "type": m.get("type", "language"),
+                "released": m.get("released") or m.get("created") or 0,
+            }
+            for m in data
+        ]
     write_atomic(path, json.dumps(out))
     last_refresh_hit_network = True
     return out["models"]

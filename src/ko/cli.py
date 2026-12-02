@@ -22,7 +22,11 @@ from ._cli_shared import (  # noqa: F401 — re-exported for tests
     _tsv_cell,
     app,
 )
-from .cli_ai import publish_app, tt_app  # needed by main()'s bare-arg dispatcher
+from .cli_ai import (  # needed by main()'s bare-arg dispatcher
+    models_app,
+    publish_app,
+    tt_app,
+)
 
 # Re-export group-local helpers that tests import via ko.cli
 from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # noqa: F401
@@ -392,6 +396,22 @@ def _route(args: list[str]) -> list[str]:
                 break
         if j < len(args) and (saw_ddash or args[j] not in c_known):
             args.insert(insert_at, "search")
+    elif args[0] == "models":
+        m_known = {c.name for c in models_app.registered_commands}
+        if "--help" in args[1:] or "-h" in args[1:] or "--refresh" in args[1:]:
+            return args
+        # `ko models [--json] [-y N] <name>...` -> `ko models info ...`; bare `ko models` lists all.
+        j = 1
+        while j < len(args):
+            tok = args[j]
+            if tok in ("-y", "--years"):
+                j += 2
+            elif tok.startswith("--years=") or tok == "--json":
+                j += 1
+            else:
+                break
+        if j < len(args) and not args[j].startswith("-") and args[j] not in m_known:
+            args.insert(1, "info")
     return args
 
 
@@ -413,6 +433,22 @@ def _crash_site(e: BaseException) -> str | None:
         return f"{Path(f.filename).relative_to(ko_dir)}:{f.lineno} in {f.name}"
     except Exception:
         return None
+
+
+def _is_broken_pipe(exc: BaseException | None) -> bool:
+    """Did this exit come from a closed stdout pipe (`ko --help | head`)?
+    Both Rich (`console.on_broken_pipe`) and Typer/Click (`typer/core.py:359`) catch EPIPE
+    and turn it into `SystemExit(1)` with the `BrokenPipeError`/`OSError(EPIPE)` as context."""
+    import errno
+
+    seen: set[int] = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, BrokenPipeError) or (isinstance(cur, OSError) and cur.errno == errno.EPIPE):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def main() -> None:
@@ -438,10 +474,13 @@ def main() -> None:
     logs.add(argv=shlex.join(sys.argv[1:]), **logs.caller())
     label = _cmd_label(sys.argv[1:])
     start = time.monotonic()
-    code, level = 0, None
+    code, level, skip_log = 0, None, False
     try:
         app()
     except SystemExit as e:
+        if _is_broken_pipe(e):
+            code, skip_log = 0, True
+            raise SystemExit(0) from None
         code = e.code if isinstance(e.code, int) else (1 if e.code else 0)
         if logs.get("error") in _USER_ERRORS:  # set by _die(): the user can fix it, nothing broke
             level = "warning"
@@ -456,11 +495,23 @@ def main() -> None:
         except typer.Exit as x:  # outside app() nothing turns typer.Exit into an exit code
             raise SystemExit(x.exit_code) from None
     except BaseException as e:
+        if _is_broken_pipe(e):
+            code, skip_log = 0, True
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    os.dup2(devnull, sys.stdout.fileno())
+                finally:
+                    os.close(devnull)
+            except OSError:
+                pass
+            raise SystemExit(0) from None
         code = 1
         logs.add(error=type(e).__name__, error_msg=str(e) or None, error_at=_crash_site(e))
         raise
     finally:
-        logs.command_event(label, int((time.monotonic() - start) * 1000), code, level)
+        if not skip_log:
+            logs.command_event(label, int((time.monotonic() - start) * 1000), code, level)
 
 
 if __name__ == "__main__":

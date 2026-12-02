@@ -33,9 +33,9 @@ dependencies = [
     "mdit-py-plugins>=0.6.1",
     "opentelemetry-exporter-otlp-proto-http>=1.44.0",
     "opentelemetry-sdk>=1.44.0",
-    # floor = the version ko mcp (MCPToolset) was built and tested on, 2026-10-16
-    "pydantic-ai-slim[google,openrouter,mcp,typesafe]>=2.66,<3",
-    "pydantic-ai-harness>=0.67.0",  # ToolOutputLimits for ko ai; the dev group adds [codemode]
+    # floor = 2.70/0.70 introduced InstructionCapabilityPart / LoopNudgePart used in agents/_shared.py
+    "pydantic-ai-slim[google,openrouter,mcp,typesafe]>=2.70,<3",
+    "pydantic-ai-harness>=0.70.0",  # ToolOutputLimits + LoopNudgePart for ko ai; dev adds [codemode]
     "pygments>=2.20.0",
     "python-docx>=1.2",
     "pyyaml>=6.0.3",
@@ -89,7 +89,7 @@ exclude = [".claude", "node_modules", "package.json", "package-lock.json"]
 
 [dependency-groups]
 dev = [
-    "pydantic-ai-harness[codemode]>=0.67.0",
+    "pydantic-ai-harness[codemode]>=0.70.0",
     "pytest>=9.1.1",
     "ruff>=0.16",  # formatter output is version-sensitive; an older ruff would rewrap the repo
 ]

@@ -52,6 +52,7 @@ List commands take `-n` or `--n` to bound output (default around 10); both spell
 - `ko publish [dir]` → `ko publish up [dir]`. Anything after `publish` that isn't a publish subcommand is a folder or a flag for `up`.
 - `ko contacts <query>` → `ko contacts search <query>`. Anything after `contacts` (skipping `-a`/`--account`) that isn't `ls` or `search` is a search query.
 - `ko notebook ...` ≡ `ko nb ...` (Gemini Notebook).
+- `ko models <name>...` → `ko models info <name>...` (bare `ko models` lists all models).
 - `-h` is a synonym for `--help` everywhere.
 - `ko md-to-pdf` ≡ `ko pdf` (markdown in, PDF out; `ko doc` goes the other way).
 - `ko websearch` ≡ `ko exa search` and `ko webfetch` ≡ `ko fetch`: the `WebSearch`/`WebFetch` names you already know. Same flags, same output; the `exa` group still holds `get` and the search guide (`ko prompt exa`).

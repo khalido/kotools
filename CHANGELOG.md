@@ -14,6 +14,9 @@ Cut a release with the repo's `/release` skill.
 ## [Unreleased]
 
 ### Added
+- `ko llm --schema` now accepts an inline DSL (`--schema 'name, age int, bio: summary'`, or `'[title, speaker]'` to return a JSON array) or inline JSON object in addition to a `.json` file.
+- Fuzzy `-m` model names (e.g. `-m glm`, `-m 'glm flash'`, `-m kimi`) and `[llm.aliases]` in `config.toml`: resolves to the newest matching Vercel AI Gateway language model and prints `[model: query → id]` on stderr. Bare `ko models <name>...` now routes to `ko models info <name>...`.
+- `ko llm -f` tags each text input with `<input source="...">` (preserving filenames/URLs across multi-file prompts), reads common code/text files directly without liteparse, and walks local directories (`-f src/ko/` → `<file path="...">` blocks, skipping dotfiles/binaries).
 - `ko nb ls|show|new|add|rename` (alias `notebook`): Gemini Notebook REST v1 client over the shared OAuth token (personal Gmail accounts only). Look up notebooks by title or ID; add public/YouTube URLs (deduped against existing `originalUrl`), local files up to 200 MiB via `UploadSource`, stdin (`-`) as Markdown, or walled URLs via `--fetch`; retries 429s with backoff and polls every 2s until `ACTIVE` or `FAILED`.
 - `ko contacts <query>` and `ko contacts ls`: read-only Google Contacts search (with People API cache warm-up) and listing (`--other` includes/lists Other contacts via `contacts.other.readonly`), TSV or `--json`, no disk caching or LLM calls.
 - `ko book "<title>"`: which book it is (Open Library) and its critical reviews (Exa); `ko tv "<title>" -r` adds critics' reviews to the movie/TV card, using TMDB's exact title and year.
@@ -35,6 +38,8 @@ Cut a release with the repo's `/release` skill.
 - `ko exa search` shows each hit's highlights by default, sized by Exa with no cap (`--summary` for a blurb, about $0.001 a result extra); `--type lite` costs about half; each search and `ko exa get` prints its cost on stderr. The agents' `exa_search` asks for an `objective`, as Exa recommends.
 
 ### Fixed
+- Closed stdout (`ko --help | head`, `ko prompt | head`, etc.) now exits 0 cleanly without logging an error event, instead of exiting 1 via Rich/Typer's EPIPE handler.
+- Silenced `trafilatura`'s `urllib3` SOCKS `DependencyWarning` on stderr (caused by `trafilatura.downloads` importing `urllib3.contrib.socks` even though `ko` only uses `trafilatura.extract` and `httpx2`).
 - Inline images in `ko gmail` `--md` drafts survive sending from Gmail's web UI. Without a filename and `X-Attachment-Id`, Gmail swapped each one for a link only the sender could open, so recipients saw broken images.
 - `ko ai` in a terminal no longer stops at the model's first "let me check" line; piped, it prints the whole answer, not just the last message.
 - `-m basic|medium|smart` works wherever `-m` does; it was passed through as a model name.

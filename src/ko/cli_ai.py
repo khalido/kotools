@@ -139,28 +139,25 @@ def llm_cmd(
         None,
         "--model",
         "-m",
-        help=f"model string, e.g. {models_mod.TIERS["basic"]} (default: KO_DEFAULT_MODEL or that)",
+        help="model string, tier (basic|medium|smart), alias, or fuzzy name (e.g. glm, kimi, 'sonnet 5.5')",
         autocompletion=models_mod.available_models,
     ),
     system: str = typer.Option(
         None, "--system", "-s", help="replace the default system prompt"
     ),
-    schema: Path = typer.Option(
+    schema: str = typer.Option(
         None,
         "--schema",
-        exists=True,
-        dir_okay=False,
-        help="a JSON Schema file (object schema) constraining the output — the reply is JSON "
-        "validating against it, compact on stdout, no prose. Works with -m and piped stdin.",
+        help="JSON Schema file, inline JSON, or DSL: `'name, age int, bio: summary'` "
+        "(wrap in `[...]` for a JSON array of items). Output is compact JSON, no prose.",
     ),
     files: list[str] = typer.Option(
         None,
         "--file",
         "-f",
-        help="attach a file or URL as input (repeatable). Text-extractable inputs route like "
-        "`ko sum` (PDF -> text, YouTube -> transcript); images/audio/video attach natively "
-        "as multimodal input — the model must support the media type (gemini does; the "
-        "basic tier may not). Text goes before the prompt in flag order, piped stdin after.",
+        help="attach a file, directory, or URL as input (repeatable). Each text input is tagged "
+        "with its source; PDFs/Office route via `ko doc`, URLs via `ko fetch`, images/audio/video "
+        "attach natively as multimodal input. Text goes before the prompt in flag order, piped stdin after.",
     ),
     extract: bool = typer.Option(
         False,
@@ -172,17 +169,15 @@ def llm_cmd(
 ) -> None:
     """One-shot LLM call, no tools: `ko hn item 123 | ko llm "summarize the debate"`.
 
-    `-f report.pdf -f photo.jpg -f <url>` attaches inputs (same convention as opencode and
-    simonw's llm: repeatable flag, plain paths — the shell does completion and ~); one flag
-    for everything, an image is just a file that happens to need a vision model.
-    `--schema extract.json` returns structured JSON instead of prose: the file is a JSON
-    Schema for the response (`{"type": "object", ...}`), printed compact to stdout."""
+    `-f report.pdf -f src/ko -f photo.jpg -f <url>` attaches source-tagged inputs (repeatable).
+    `--schema extract.json` or `--schema 'title, score int'` (or `'[title, speaker]'` for a list)
+    constrains the output to compact JSON on stdout."""
     if llm_mod.is_decision_model(model) and schema is None:
         _die(f"{model} answers typed questions, not prose: use `ko decide` (or give it a --schema)", code="usage")
-    schema_obj = None
+    schema_obj, unwrap_items = None, False
     if schema is not None:
-        try:  # bad JSON / not an object schema is a usage error, before we spend a call
-            schema_obj = llm_mod.load_schema(schema)
+        try:  # bad JSON / DSL / not an object schema is a usage error, before we spend a call
+            schema_obj, unwrap_items = llm_mod.parse_schema(schema)
         except ValueError as e:
             _die(str(e), code="usage")
     stdin, attachments = _inputs(files)
@@ -194,6 +189,7 @@ def llm_cmd(
             system=system,
             schema=schema_obj,
             attachments=attachments or None,
+            unwrap_items=unwrap_items,
         )
         typer.echo(_first_fence(out) if extract else out)
         if llm_mod.last_cost:
@@ -203,8 +199,9 @@ def llm_cmd(
 
 
 def _inputs(files: list[str] | None) -> tuple[str | None, list]:
-    """`-f` inputs then piped stdin → (text, media attachments). Text-extractable inputs route
-    like `ko sum`; images/audio/video come back as pydantic-ai BinaryContent."""
+    """`-f` inputs then piped stdin → (text, media attachments). Each `-f` text input is wrapped
+    in `<input source="...">` so multi-file/URL prompts keep provenance; images/audio/video come
+    back as pydantic-ai BinaryContent."""
     parts, attachments = [], []
     for f in files or []:
         # An explicitly named input that can't be read is fatal — a prompt silently missing
@@ -227,11 +224,14 @@ def _inputs(files: list[str] | None) -> tuple[str | None, list]:
         except Exception as e:
             _die(f"{f}: {e}")
         typer.echo(f"[{label} · ~{len(text) // 4:,} tokens]", err=True)
-        parts.append(text)
+        if text.strip():
+            parts.append(f'<input source="{label}">\n{text}\n</input>')
     if not sys.stdin.isatty():
         _note_if_stdin_idle()
-        parts.append(sys.stdin.read())
-    return "\n\n".join(p for p in parts if p.strip()) or None, attachments
+        piped = sys.stdin.read()
+        if piped.strip():
+            parts.append(f'<input source="stdin">\n{piped}\n</input>' if parts else piped)
+    return "\n\n".join(parts) or None, attachments
 
 
 def _note_if_stdin_idle(wait: float = 1.0) -> None:
@@ -391,21 +391,61 @@ def _print_decision(d: llm_mod.Decision) -> None:
 _URLISH_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]{2,})+(?::\d+)?/", re.IGNORECASE)
 
 
+_TEXT_EXTS = frozenset(
+    {
+        ".md", ".txt", ".markdown", ".rst", ".svg", ".json", ".jsonl", ".toml", ".yaml", ".yml",
+        ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".svelte", ".html", ".css", ".sql",
+        ".sh", ".bash", ".zsh", ".go", ".rs", ".swift", ".c", ".h", ".cpp", ".hpp", ".java",
+        ".rb", ".csv", ".tsv", ".xml", ".ini", ".cfg",
+    }
+)
+_DIR_SKIP = frozenset({"__pycache__", "node_modules", "dist", "build", ".git", ".venv", ".svelte-kit"})
+_DIR_FILE_MAX_BYTES = 512 * 1024
+
+
+def _gather_dir(p: Path) -> tuple[str, str]:
+    """Walk a local directory into `<file path="...">` blocks, skipping dotfiles/build junk/binaries."""
+    chunks: list[str] = []
+    skipped = 0
+    for child in sorted(p.rglob("*")):
+        if not child.is_file():
+            continue
+        rel = child.relative_to(p)
+        if any(part.startswith(".") or part in _DIR_SKIP for part in rel.parts):
+            continue
+        try:
+            if child.stat().st_size > _DIR_FILE_MAX_BYTES:
+                skipped += 1
+                continue
+            body = child.read_text()
+        except (UnicodeDecodeError, OSError):
+            skipped += 1
+            continue
+        chunks.append(f'<file path="{rel.as_posix()}">\n{body}\n</file>')
+    if not chunks:
+        raise ValueError(f"{p}: directory has no readable text files")
+    extra = f", {skipped} skipped" if skipped else ""
+    return f"dir:{p.name} ({len(chunks)} files{extra})", "\n\n".join(chunks)
+
+
 def _gather(inp: str) -> tuple[str, str]:
-    """One input -> (label, text). A local file reads directly (.md/.txt) or via liteparse
-    (PDF/Office/image); anything URL-shaped goes through fetch's deterministic routing (arxiv,
-    YouTube transcript, reddit mirror, Wayback...); anything else is an immediate error, no
-    network. The label feeds the stderr dispatch line so a wrong routing choice is visible."""
+    """One input -> (label, text). A local file reads directly (text/code) or via liteparse
+    (PDF/Office/image); a directory walks readable text files into `<file path="...">` blocks;
+    anything URL-shaped goes through fetch's deterministic routing (arxiv, YouTube transcript,
+    reddit mirror, Wayback...); anything else is an immediate error, no network. The label feeds
+    the stderr dispatch line and `<input source="...">` wrapper."""
     p = Path(inp).expanduser()
     if p.is_file():
         # .svg is here because it IS text: liteparse returns '' for it, and an empty part is
         # dropped downstream — which would make `-f diagram.svg` a paid call with the input
         # silently missing, the exact failure the fatal-on-unreadable rule exists to prevent.
-        if p.suffix.lower() in {".md", ".txt", ".markdown", ".rst", ".svg", ".json"}:
+        if p.suffix.lower() in _TEXT_EXTS:
             return f"file:{p.name}", p.read_text()
         from ko import doc as doc_mod
 
         return f"doc:{p.name}", doc_mod.parse(p)
+    if p.is_dir():
+        return _gather_dir(p)
     if inp.startswith(("http://", "https://")) or _URLISH_RE.match(inp):
         from ko import fetch as fetch_mod
 
@@ -497,7 +537,7 @@ def sum_cmd(
 
 
 models_app = typer.Typer(
-    help="Models usable with -m (bare `ko models` lists them); `info <name>` looks one up.",
+    help="Models usable with -m (bare `ko models` lists them); `ko models <name>...` (or `info`) looks up / compares models + HN.",
     invoke_without_command=True,
 )
 app.add_typer(models_app, name="models")

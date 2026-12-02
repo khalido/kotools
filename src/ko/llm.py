@@ -11,6 +11,7 @@ the basic tier, override via -m, KO_DEFAULT_MODEL, or `[llm] model` in config.to
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -403,6 +404,26 @@ def default_model() -> str:
     return config.setting("KO_DEFAULT_MODEL", "llm", "model", model_for("basic"))
 
 
+_SCHEMA_DSL_TYPES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}
+_SCHEMA_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _validate_schema(schema: object, label: str) -> dict:
+    if not isinstance(schema, dict):
+        # ValueError, not TypeError: the CLI maps ValueError from here to a usage error (exit 2).
+        raise ValueError(  # noqa: TRY004
+            f"--schema {label}: must be a JSON object (a JSON Schema), not {type(schema).__name__}"
+        )
+    from pydantic_ai import StructuredDict
+    from pydantic_ai.exceptions import UserError
+
+    try:
+        StructuredDict(schema)  # validates it's an object schema; raises UserError otherwise
+    except UserError as e:
+        raise ValueError(f"--schema {label}: {e}") from None
+    return schema
+
+
 def load_schema(path: Path) -> dict:
     """Read a JSON Schema file for `ko llm --schema` and confirm it's usable.
 
@@ -414,19 +435,74 @@ def load_schema(path: Path) -> dict:
         schema = json.loads(Path(path).read_text())
     except (OSError, ValueError) as e:
         raise ValueError(f"--schema {path}: not valid JSON ({e})") from None
-    if not isinstance(schema, dict):
-        # ValueError, not TypeError: the CLI maps ValueError from here to a usage error (exit 2).
-        raise ValueError(  # noqa: TRY004
-            f"--schema {path}: must be a JSON object (a JSON Schema), not {type(schema).__name__}"
-        )
-    from pydantic_ai import StructuredDict
-    from pydantic_ai.exceptions import UserError
+    return _validate_schema(schema, str(path))
 
-    try:
-        StructuredDict(schema)  # validates it's an object schema; raises UserError otherwise
-    except UserError as e:
-        raise ValueError(f"--schema {path}: {e}") from None
-    return schema
+
+def parse_schema(spec: str) -> tuple[dict, bool]:
+    """Parse `ko llm --schema` from a file path, inline JSON object, or compact DSL.
+
+    DSL format (simonw/llm style): comma- or newline-separated `name [str|int|float|bool][: desc]`
+    fields (type defaults to `str`). Wrapping the DSL in `[...]` requests a list of objects:
+    returns `(wrapped_object_schema, True)` so `llm.run(..., unwrap_items=True)` emits a JSON array.
+    """
+    s = spec.strip()
+    if not s:
+        raise ValueError("--schema cannot be empty")
+    if s.startswith("{"):
+        try:
+            raw = json.loads(s)
+        except ValueError as e:
+            raise ValueError(f"--schema: not valid JSON ({e})") from None
+        return _validate_schema(raw, "inline JSON"), False
+    p = Path(s).expanduser()
+    if p.is_file() or s.lower().endswith(".json"):
+        return load_schema(p), False
+
+    multi = s.startswith("[") and s.endswith("]")
+    body = s[1:-1] if multi else s
+    props: dict[str, dict] = {}
+    required: list[str] = []
+    for raw_part in re.split(r"[\n,]+", body):
+        part = raw_part.strip()
+        if not part:
+            continue
+        head, _, desc = part.partition(":")
+        toks = head.split()
+        if not 1 <= len(toks) <= 2:
+            raise ValueError(
+                f"--schema: bad field {part!r} — expected 'name [str|int|float|bool][: description]'"
+            )
+        name = toks[0]
+        if not _SCHEMA_FIELD_RE.match(name):
+            raise ValueError(
+                f"--schema: bad field name {name!r} — use letters, digits, and underscores"
+            )
+        if name in props:
+            raise ValueError(f"--schema: duplicate field {name!r}")
+        if len(toks) == 2:
+            if toks[1] not in _SCHEMA_DSL_TYPES:
+                types = "|".join(_SCHEMA_DSL_TYPES)
+                raise ValueError(
+                    f"--schema: unknown type {toks[1]!r} for {name!r} — expected one of {types}"
+                )
+            typ = _SCHEMA_DSL_TYPES[toks[1]]
+        else:
+            typ = "string"
+        prop: dict[str, str] = {"type": typ}
+        if desc.strip():
+            prop["description"] = desc.strip()
+        props[name] = prop
+        required.append(name)
+    if not props:
+        raise ValueError("--schema DSL has no fields (e.g. 'name, age int, bio: one-line summary')")
+    obj: dict = {"type": "object", "properties": props, "required": required}
+    if multi:
+        obj = {
+            "type": "object",
+            "properties": {"items": {"type": "array", "items": obj}},
+            "required": ["items"],
+        }
+    return _validate_schema(obj, "DSL"), multi
 
 
 def run(
@@ -436,22 +512,28 @@ def run(
     system: str | None = None,
     schema: dict | None = None,
     attachments: list | None = None,
+    unwrap_items: bool = False,
 ) -> str:
     """One prompt (plus optional piped input) → one answer. No tools.
 
-    With `schema` (a validated JSON-Schema object dict, see load_schema), the model is
+    With `schema` (a validated JSON-Schema object dict, see load_schema/parse_schema), the model is
     constrained to structured output and the return is compact JSON of the object — no
-    prose. `attachments` are pydantic-ai multimodal parts (BinaryContent — images, audio,
-    video) sent alongside the prompt; the model must support the media type, which is its
-    error to raise, not ours to predict. The cost note (last_cost) is set on every path."""
+    prose (with `unwrap_items=True`, unwraps `output["items"]` as a JSON array). `attachments` are
+    pydantic-ai multimodal parts (BinaryContent — images, audio, video) sent alongside the prompt;
+    the model must support the media type, which is its error to raise, not ours to predict.
+    The cost note (last_cost) is set on every path."""
     global last_cost
     if is_decision_model(model) and schema is None:
         raise ValueError(f"{model} answers typed questions, not prose: use `ko decide`")
     if stdin:
         # Input BEFORE the prompt — simonw-llm's fragment convention (and what the -f help
         # promises): the stable prefix (documents) ahead of the variable suffix (the question)
-        # is also the shape provider prompt-caching rewards.
-        prompt = f"<input>\n{stdin}\n</input>\n\n{prompt}"
+        # is also the shape provider prompt-caching rewards. Pre-tagged `<input ...>` blocks
+        # from `-f` aren't double-wrapped.
+        if stdin.startswith(("<input>", "<input ")):
+            prompt = f"{stdin}\n\n{prompt}"
+        else:
+            prompt = f"<input>\n{stdin}\n</input>\n\n{prompt}"
     user_prompt = [prompt, *attachments] if attachments else prompt
     from pydantic_ai import Agent
 
@@ -462,7 +544,8 @@ def run(
         result = agent.run_sync(user_prompt, model=resolve(model or default_model()))
         last_cost = run_cost(result.all_messages())
         raise_if_cut_short(result.all_messages(), model or default_model())
-        return json.dumps(result.output, separators=(",", ":"), default=str)
+        payload = result.output["items"] if unwrap_items and isinstance(result.output, dict) and "items" in result.output else result.output
+        return json.dumps(payload, separators=(",", ":"), default=str)
     agent = Agent(instructions=system) if system else _default_agent()
     result = agent.run_sync(user_prompt, model=resolve(model or default_model()))
     last_cost = run_cost(result.all_messages())

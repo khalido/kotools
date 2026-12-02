@@ -128,8 +128,17 @@ def test_models_cli_warns_when_stale(monkeypatch, tmp_path):
 def fake_run(monkeypatch):
     calls = []
 
-    def _run(prompt, stdin=None, model=None, system=None, schema=None, attachments=None):
-        calls.append({"prompt": prompt, "stdin": stdin, "attachments": attachments})
+    def _run(prompt, stdin=None, model=None, system=None, schema=None, attachments=None, unwrap_items=False):
+        calls.append(
+            {
+                "prompt": prompt,
+                "stdin": stdin,
+                "model": model,
+                "schema": schema,
+                "attachments": attachments,
+                "unwrap_items": unwrap_items,
+            }
+        )
         return "OK"
 
     monkeypatch.setattr(llm, "run", _run)
@@ -224,6 +233,125 @@ def test_cli_schema_bad_file_exits_2(tmp_path):
     f.write_text('["a list is not an object schema"]')
     r = runner.invoke(app, ["llm", "--schema", str(f), "extract"])
     assert r.exit_code == 2  # usage error, before any model call
+
+
+def test_parse_schema_dsl_single_and_multi_and_inline_json(tmp_path):
+    obj, multi = llm.parse_schema("name, age int, score float, ok bool, bio: one-line summary")
+    assert multi is False
+    assert obj == {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "age": {"type": "integer"},
+            "score": {"type": "number"},
+            "ok": {"type": "boolean"},
+            "bio": {"type": "string", "description": "one-line summary"},
+        },
+        "required": ["name", "age", "score", "ok", "bio"],
+    }
+
+    wrapped, multi2 = llm.parse_schema("[title, mins int: talk length]")
+    assert multi2 is True
+    assert wrapped["properties"]["items"]["type"] == "array"
+    assert wrapped["properties"]["items"]["items"]["properties"]["mins"] == {
+        "type": "integer",
+        "description": "talk length",
+    }
+
+    inline, multi3 = llm.parse_schema('{"type": "object", "properties": {"x": {"type": "string"}}}')
+    assert multi3 is False and inline["properties"]["x"]["type"] == "string"
+
+    # Missing .json path fails loud as a missing file, never parsed as a DSL field
+    with pytest.raises(ValueError, match="not valid JSON"):
+        llm.parse_schema(str(tmp_path / "missing.json"))
+    for bad in ("", "[]", "age number", "a, a", "bad-name int", "a b c"):
+        with pytest.raises(ValueError):
+            llm.parse_schema(bad)
+
+
+def test_cli_schema_dsl_and_unwrap_items(fake_run, monkeypatch):
+    r = runner.invoke(app, ["llm", "--schema", "[title, score int]", "extract"])
+    assert r.exit_code == 0
+    assert fake_run[0]["unwrap_items"] is True
+    assert fake_run[0]["schema"]["properties"]["items"]["type"] == "array"
+
+    # Verify llm.run unwraps `items` to a compact JSON array when unwrap_items=True
+    monkeypatch.undo()
+    monkeypatch.setenv("VERCEL_AI_GATEWAY_API_KEY", "vck_test")
+
+    class _Res:
+        output = {"items": [{"title": "Talk A", "score": 9}]}
+
+        def all_messages(self):
+            return []
+
+    class _Agent:
+        def __init__(self, *a, **k):
+            pass
+
+        def run_sync(self, *a, **k):
+            return _Res()
+
+    import pydantic_ai
+
+    monkeypatch.setattr(pydantic_ai, "Agent", _Agent)
+    schema, multi = llm.parse_schema("[title, score int]")
+    out = llm.run("extract", schema=schema, unwrap_items=multi)
+    assert out == '[{"title":"Talk A","score":9}]'
+
+
+def test_llm_source_tagged_inputs_and_directory_walking(fake_run, tmp_path):
+    a = tmp_path / "a.py"
+    a.write_text("print('A')\n")
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    (sub / "one.py").write_text("x = 1\n")
+    (sub / ".hidden").write_text("secret\n")
+    (sub / "__pycache__").mkdir()
+    (sub / "__pycache__" / "one.pyc").write_bytes(b"\x00\xff\xfe")
+    (sub / "bin.dat").write_bytes(b"\x80\x81\x82")
+
+    r = runner.invoke(app, ["llm", "-f", str(a), "-f", str(sub), "review"], input="PIPED")
+    assert r.exit_code == 0, r.output
+    stdin = fake_run[0]["stdin"]
+    assert '<input source="file:a.py">\nprint(\'A\')\n\n</input>' in stdin
+    assert '<input source="dir:pkg (1 files, 1 skipped)">' in stdin
+    assert '<file path="one.py">\nx = 1\n\n</file>' in stdin
+    assert "secret" not in stdin
+    assert '<input source="stdin">\nPIPED\n</input>' in stdin
+
+
+def test_models_fuzzy_resolve_picks_newest_and_honors_aliases(monkeypatch, tmp_path, capsys):
+    from ko import config
+
+    monkeypatch.setenv("KO_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("VERCEL_AI_GATEWAY_API_KEY", "vck_test")
+    entries = [
+        {"id": "zai/glm-5.2", "name": "GLM 5.2", "type": "language", "released": 100},
+        {"id": "zai/glm-5.3", "name": "GLM 5.3", "type": "language", "released": 200},
+        {"id": "zai/glm-5.3-flash", "name": "GLM 5.3 Flash", "type": "language", "released": 190},
+        {"id": "anthropic/claude-sonnet-5.5", "name": "Claude Sonnet 5.5", "type": "language", "released": 300},
+    ]
+    (tmp_path / "vercel_models.json").write_text(json.dumps({"models": [], "entries": entries}))
+    monkeypatch.setattr(models, "refresh_catalog", lambda *a, **k: [])
+
+    # Newest GLM wins; more specific query narrows it
+    assert models.resolve_name("glm") == "vercel:zai/glm-5.3"
+    assert "glm → zai/glm-5.3" in capsys.readouterr().err
+    assert models.resolve_name("glm flash") == "vercel:zai/glm-5.3-flash"
+    assert models.resolve_name("sonnet 5.5") == "vercel:anthropic/claude-sonnet-5.5"
+    assert models.resolve_name("test") == "test"
+    assert models.resolve_name("openrouter:x/y") == "openrouter:x/y"
+
+    with pytest.raises(LookupError, match="no gateway model matches"):
+        models.resolve_name("definitely-not-a-model")
+
+    # [llm.aliases] overrides fuzzy matching; circular aliases fail loud
+    monkeypatch.setattr(config, "get", lambda sec, key=None: {"fast": "glm flash", "loop": "loop"} if (sec, key) == ("llm", "aliases") else None)
+    assert models.resolve_name("fast") == "vercel:zai/glm-5.3-flash"
+    with pytest.raises(config.ConfigError, match="circular"):
+        monkeypatch.setattr(config, "get", lambda sec, key=None: {"a": "b", "b": "a"} if (sec, key) == ("llm", "aliases") else None)
+        models.resolve_name("a")
 
 
 @pytest.mark.skipif(

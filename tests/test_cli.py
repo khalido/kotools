@@ -186,6 +186,16 @@ def test_route_contacts_query_default():
     assert cli._route(["notebook", "help"]) == ["notebook", "--help"]
 
 
+def test_route_models_query_default():
+    assert cli._route(["models"]) == ["models"]
+    assert cli._route(["models", "--refresh"]) == ["models", "--refresh"]
+    assert cli._route(["models", "glm"]) == ["models", "info", "glm"]
+    assert cli._route(["models", "glm", "kimi"]) == ["models", "info", "glm", "kimi"]
+    assert cli._route(["models", "--json", "glm"]) == ["models", "info", "--json", "glm"]
+    assert cli._route(["models", "info", "glm"]) == ["models", "info", "glm"]
+    assert cli._route(["models", "help"]) == ["models", "--help"]
+
+
 def test_route_known_command_and_flags_untouched():
     assert cli._route(["exa", "search", "rust"]) == ["exa", "search", "rust"]
     assert cli._route(["--version"]) == ["--version"]
@@ -441,3 +451,48 @@ def test_doctor_json_skips_the_human_only_live_work(monkeypatch):
     r = CliRunner().invoke(app, ["doctor", "--json"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["online"] is True
+
+
+@pytest.mark.parametrize("args", [["--help"], ["prompt"]])
+def test_closed_stdout_exits_0_and_skips_error_log(tmp_path, args):
+    """`ko --help | head` (Rich) and `ko prompt | head` (Typer/Click): closed pipe exits 0,
+    writes nothing to stderr, and doesn't log a false failure."""
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        **os.environ,
+        "KO_STATE_DIR": str(tmp_path / "state"),
+        "KO_CONFIG_DIR": str(tmp_path / "cfg"),
+        "KO_CACHE_DIR": str(tmp_path / "cache"),
+    }
+    p = subprocess.Popen(
+        [sys.executable, "-m", "ko.cli", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert p.stdout is not None and p.stderr is not None
+    p.stdout.read(20)
+    p.stdout.close()
+    err = p.stderr.read().decode()
+    assert p.wait() == 0
+    assert err == ""
+    log_file = tmp_path / "state" / "logs.jsonl"
+    assert not log_file.exists() or log_file.read_text().strip() == ""
+
+
+def test_fetch_import_emits_no_urllib3_socks_warning():
+    """Importing ko.fetch must not leak trafilatura's urllib3 SOCKS DependencyWarning to stderr."""
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-c", "import ko.fetch"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0
+    assert "SOCKS support in urllib3" not in r.stderr
