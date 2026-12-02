@@ -102,7 +102,7 @@ def test_urlish_heuristic_keeps_local_paths_local():
 def test_sum_typod_relative_path_fails_fast(fake_llm):
     r = runner.invoke(app, ["sum", "./definitely-not-here.md"])
     assert r.exit_code == 1 and not fake_llm
-    assert "neither an existing file nor a URL" in r.stderr
+    assert "neither an existing file/directory nor a URL" in r.stderr
 
 
 def test_sum_multi_input_separator_shape(fake_llm, tmp_path):

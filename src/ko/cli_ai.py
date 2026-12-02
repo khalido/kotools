@@ -180,7 +180,7 @@ def llm_cmd(
             schema_obj, unwrap_items = llm_mod.parse_schema(schema)
         except ValueError as e:
             _die(str(e), code="usage")
-    stdin, attachments = _inputs(files)
+    stdin, attachments = _inputs(files, tag=True)
     try:
         out = llm_mod.run(
             prompt,
@@ -198,10 +198,11 @@ def llm_cmd(
         _die_from(e)
 
 
-def _inputs(files: list[str] | None) -> tuple[str | None, list]:
-    """`-f` inputs then piped stdin → (text, media attachments). Each `-f` text input is wrapped
-    in `<input source="...">` so multi-file/URL prompts keep provenance; images/audio/video come
-    back as pydantic-ai BinaryContent."""
+def _inputs(files: list[str] | None, *, tag: bool = False) -> tuple[str | None, list]:
+    """`-f` inputs then piped stdin → (text, media attachments). With `tag=True` (`ko llm`), each
+    `-f` text input is wrapped in `<input source="...">` so multi-file/URL prompts keep provenance;
+    `ko decide` keeps raw text so `-f rows.json` parses cleanly. Images/audio/video come back as
+    pydantic-ai BinaryContent."""
     parts, attachments = [], []
     for f in files or []:
         # An explicitly named input that can't be read is fatal — a prompt silently missing
@@ -225,12 +226,12 @@ def _inputs(files: list[str] | None) -> tuple[str | None, list]:
             _die(f"{f}: {e}")
         typer.echo(f"[{label} · ~{len(text) // 4:,} tokens]", err=True)
         if text.strip():
-            parts.append(f'<input source="{label}">\n{text}\n</input>')
+            parts.append(f'<input source="{label}">\n{text}\n</input>' if tag else text)
     if not sys.stdin.isatty():
         _note_if_stdin_idle()
         piped = sys.stdin.read()
         if piped.strip():
-            parts.append(f'<input source="stdin">\n{piped}\n</input>' if parts else piped)
+            parts.append(f'<input source="stdin">\n{piped}\n</input>' if (tag and parts) else piped)
     return "\n\n".join(parts) or None, attachments
 
 
@@ -404,28 +405,31 @@ _DIR_FILE_MAX_BYTES = 512 * 1024
 
 
 def _gather_dir(p: Path) -> tuple[str, str]:
-    """Walk a local directory into `<file path="...">` blocks, skipping dotfiles/build junk/binaries."""
+    """Walk a local directory into `<file path="...">` blocks, pruning dotfiles/build junk before
+    descending so `-f .` never stats `node_modules` or `.venv`."""
     chunks: list[str] = []
     skipped = 0
-    for child in sorted(p.rglob("*")):
-        if not child.is_file():
-            continue
-        rel = child.relative_to(p)
-        if any(part.startswith(".") or part in _DIR_SKIP for part in rel.parts):
-            continue
-        try:
-            if child.stat().st_size > _DIR_FILE_MAX_BYTES:
+    for root, dirnames, filenames in os.walk(p):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in _DIR_SKIP)
+        root_path = Path(root)
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            child = root_path / fname
+            rel = child.relative_to(p)
+            try:
+                if child.stat().st_size > _DIR_FILE_MAX_BYTES:
+                    skipped += 1
+                    continue
+                body = child.read_text()
+            except (UnicodeDecodeError, OSError):
                 skipped += 1
                 continue
-            body = child.read_text()
-        except (UnicodeDecodeError, OSError):
-            skipped += 1
-            continue
-        chunks.append(f'<file path="{rel.as_posix()}">\n{body}\n</file>')
+            chunks.append(f'<file path="{rel.as_posix()}">\n{body}\n</file>')
     if not chunks:
         raise ValueError(f"{p}: directory has no readable text files")
     extra = f", {skipped} skipped" if skipped else ""
-    return f"dir:{p.name} ({len(chunks)} files{extra})", "\n\n".join(chunks)
+    return f"dir:{p.resolve().name} ({len(chunks)} files{extra})", "\n\n".join(chunks)
 
 
 def _gather(inp: str) -> tuple[str, str]:
@@ -454,7 +458,7 @@ def _gather(inp: str) -> tuple[str, str]:
         # source alone ("live") makes several URL attachments indistinguishable — add the ref
         ref = re.sub(r"^https?://(www\.)?", "", inp)
         return f"{r.source}:{ref if len(ref) <= 48 else ref[:47] + '…'}", r.text
-    raise ValueError(f"{inp!r} is neither an existing file nor a URL")
+    raise ValueError(f"{inp!r} is neither an existing file/directory nor a URL")
 
 
 @app.command("sum")

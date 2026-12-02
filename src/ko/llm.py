@@ -462,7 +462,9 @@ def parse_schema(spec: str) -> tuple[dict, bool]:
     body = s[1:-1] if multi else s
     props: dict[str, dict] = {}
     required: list[str] = []
-    for raw_part in re.split(r"[\n,]+", body):
+    # Multiline DSL splits on newlines so descriptions can carry commas; single-line splits on commas.
+    raw_parts = body.splitlines() if "\n" in body else body.split(",")
+    for raw_part in raw_parts:
         part = raw_part.strip()
         if not part:
             continue

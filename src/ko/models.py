@@ -110,7 +110,7 @@ def resolve_name(model: str, _seen: frozenset[str] = frozenset()) -> str:
         if orig in _seen:
             raise config.ConfigError(f"circular model alias in [llm.aliases]: {orig!r}")
         target = str(aliases[orig]).strip()
-        return resolve_name(target, _seen | {orig}) if target != orig else target
+        return resolve_name(target, _seen | {orig})
     if ":" in orig or orig in ("test", "jev"):
         return orig
     if orig in MODELS:
@@ -446,6 +446,8 @@ def _matches(words: list[str], candidate: list[str]) -> bool:
 def match(query: str, catalog: list[dict]) -> list[dict]:
     """Language models whose id or name has every word of `query` (versions exact), newest first."""
     words = _norm(query).split()
+    if not words:
+        return []
     hits = [
         m
         for m in catalog

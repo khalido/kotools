@@ -64,8 +64,9 @@ import httpx2 as httpx
 # trafilatura eagerly imports `trafilatura.downloads` → `urllib3.contrib.socks`, which warns on
 # stderr whenever PySocks isn't installed (even though ko only uses trafilatura.extract, never
 # its downloader; our own HTTP goes through httpx2).
-warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
-import trafilatura
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
+    import trafilatura
 from lxml.etree import SubElement
 
 from . import arxiv as arxiv_mod

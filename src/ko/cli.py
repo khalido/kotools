@@ -478,7 +478,10 @@ def main() -> None:
     try:
         app()
     except SystemExit as e:
-        if _is_broken_pipe(e):
+        # Only treat SystemExit as closed-stdout EPIPE when `_die` did not handle an error
+        # (a socket/upload/subprocess BrokenPipeError caught by `_die_from` sets logs["error"]
+        # and raises typer.Exit, which must stay exit 1 and remain logged).
+        if logs.get("error") is None and not isinstance(e.__context__, typer.Exit) and _is_broken_pipe(e):
             code, skip_log = 0, True
             raise SystemExit(0) from None
         code = e.code if isinstance(e.code, int) else (1 if e.code else 0)
@@ -503,7 +506,7 @@ def main() -> None:
                     os.dup2(devnull, sys.stdout.fileno())
                 finally:
                     os.close(devnull)
-            except OSError:
+            except (OSError, ValueError):
                 pass
             raise SystemExit(0) from None
         code = 1

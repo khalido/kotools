@@ -479,7 +479,7 @@ def test_closed_stdout_exits_0_and_skips_error_log(tmp_path, args):
     err = p.stderr.read().decode()
     assert p.wait() == 0
     assert err == ""
-    log_file = tmp_path / "state" / "logs.jsonl"
+    log_file = tmp_path / "state" / "logs" / "ko.jsonl"
     assert not log_file.exists() or log_file.read_text().strip() == ""
 
 
@@ -496,3 +496,39 @@ def test_fetch_import_emits_no_urllib3_socks_warning():
     )
     assert r.returncode == 0
     assert "SOCKS support in urllib3" not in r.stderr
+
+
+def test_die_from_wrapped_broken_pipe_stays_exit_1_and_logs(monkeypatch, tmp_path):
+    """A socket/upload BrokenPipeError caught by `_die_from` must NOT be masked as exit 0."""
+    import sys
+
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("KO_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("KO_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(sys, "argv", ["ko", "fake"])
+
+    class _FakeApp:
+        registered_groups = []
+        registered_commands = []
+
+        def __call__(self):
+            try:
+                try:
+                    raise BrokenPipeError(32, "socket closed during upload")
+                except BrokenPipeError as cause:
+                    raise RuntimeError("upload failed") from cause
+            except Exception as err:
+                try:
+                    cli._die_from(err)
+                except typer.Exit as ex:
+                    # Mirrors Click's `sys.exit(e.exit_code)` inside `except Exit`: preserves __context__.
+                    raise SystemExit(ex.exit_code)
+
+    monkeypatch.setattr(cli, "app", _FakeApp())
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    from ko import logs
+
+    events = logs.recent(5)
+    assert len(events) == 1 and events[0]["exit_code"] == 1 and events[0]["error"] == "error"

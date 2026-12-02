@@ -261,6 +261,12 @@ def test_parse_schema_dsl_single_and_multi_and_inline_json(tmp_path):
     inline, multi3 = llm.parse_schema('{"type": "object", "properties": {"x": {"type": "string"}}}')
     assert multi3 is False and inline["properties"]["x"]["type"] == "string"
 
+    # Multiline DSL keeps commas inside descriptions instead of splitting them into fields
+    ml, multi4 = llm.parse_schema("title: talk title\nbio: name, role")
+    assert multi4 is False
+    assert list(ml["properties"]) == ["title", "bio"]
+    assert ml["properties"]["bio"]["description"] == "name, role"
+
     # Missing .json path fails loud as a missing file, never parsed as a DSL field
     with pytest.raises(ValueError, match="not valid JSON"):
         llm.parse_schema(str(tmp_path / "missing.json"))
@@ -269,16 +275,14 @@ def test_parse_schema_dsl_single_and_multi_and_inline_json(tmp_path):
             llm.parse_schema(bad)
 
 
-def test_cli_schema_dsl_and_unwrap_items(fake_run, monkeypatch):
+def test_cli_schema_dsl_passes_unwrap_items(fake_run):
     r = runner.invoke(app, ["llm", "--schema", "[title, score int]", "extract"])
     assert r.exit_code == 0
     assert fake_run[0]["unwrap_items"] is True
     assert fake_run[0]["schema"]["properties"]["items"]["type"] == "array"
 
-    # Verify llm.run unwraps `items` to a compact JSON array when unwrap_items=True
-    monkeypatch.undo()
-    monkeypatch.setenv("VERCEL_AI_GATEWAY_API_KEY", "vck_test")
 
+def test_llm_run_unwraps_items_array(monkeypatch):
     class _Res:
         output = {"items": [{"title": "Talk A", "score": 9}]}
 
@@ -296,11 +300,33 @@ def test_cli_schema_dsl_and_unwrap_items(fake_run, monkeypatch):
 
     monkeypatch.setattr(pydantic_ai, "Agent", _Agent)
     schema, multi = llm.parse_schema("[title, score int]")
-    out = llm.run("extract", schema=schema, unwrap_items=multi)
+    out = llm.run("extract", model="test", schema=schema, unwrap_items=multi)
     assert out == '[{"title":"Talk A","score":9}]'
 
 
-def test_llm_source_tagged_inputs_and_directory_walking(fake_run, tmp_path):
+def test_decide_each_with_json_file_stays_untagged(monkeypatch, tmp_path):
+    """Regression: `_inputs` must only add `<input source=...>` tags for `ko llm`, never `ko decide`."""
+    rows_file = tmp_path / "rows.json"
+    rows_file.write_text(json.dumps([{"id": 1, "text": "hello"}]))
+    seen = []
+
+    def fake_decide_each(question, items, **kw):
+        seen.extend(items)
+        return [
+            llm.Decision(kind="yes_no", answer=0.9, probabilities={"yes": 0.9, "no": 0.1}, confidence=0.9, level=None, model="jev")
+            for _ in items
+        ]
+
+    monkeypatch.setattr(llm, "decide_each", fake_decide_each)
+    monkeypatch.setattr(llm, "last_cost", None)
+    monkeypatch.setattr(llm, "last_fallbacks", [])
+    r = runner.invoke(app, ["decide", "--each", "-f", str(rows_file), "--json", "is it a greeting?"])
+    assert r.exit_code == 0, r.output
+    data = json.loads(r.stdout)
+    assert len(data) == 1 and data[0]["row"]["id"] == 1 and len(seen) == 1
+
+
+def test_llm_source_tagged_inputs_and_directory_walking(fake_run, tmp_path, monkeypatch):
     a = tmp_path / "a.py"
     a.write_text("print('A')\n")
     sub = tmp_path / "pkg"
@@ -319,6 +345,12 @@ def test_llm_source_tagged_inputs_and_directory_walking(fake_run, tmp_path):
     assert '<file path="one.py">\nx = 1\n\n</file>' in stdin
     assert "secret" not in stdin
     assert '<input source="stdin">\nPIPED\n</input>' in stdin
+
+    # `-f .` resolves to the folder's real name, not blank `dir: `
+    monkeypatch.chdir(sub)
+    r_dot = runner.invoke(app, ["llm", "-f", ".", "review"])
+    assert r_dot.exit_code == 0, r_dot.output
+    assert '<input source="dir:pkg (1 files, 1 skipped)">' in fake_run[-1]["stdin"]
 
 
 def test_models_fuzzy_resolve_picks_newest_and_honors_aliases(monkeypatch, tmp_path, capsys):
@@ -343,14 +375,23 @@ def test_models_fuzzy_resolve_picks_newest_and_honors_aliases(monkeypatch, tmp_p
     assert models.resolve_name("test") == "test"
     assert models.resolve_name("openrouter:x/y") == "openrouter:x/y"
 
-    with pytest.raises(LookupError, match="no gateway model matches"):
-        models.resolve_name("definitely-not-a-model")
+    # Empty, punctuation-only, or unknown queries must fail loud (never match newest model)
+    for bad in ("", "   ", "---", "definitely-not-a-model"):
+        with pytest.raises(LookupError, match="no gateway model matches"):
+            models.resolve_name(bad)
 
-    # [llm.aliases] overrides fuzzy matching; circular aliases fail loud
-    monkeypatch.setattr(config, "get", lambda sec, key=None: {"fast": "glm flash", "loop": "loop"} if (sec, key) == ("llm", "aliases") else None)
+    # [llm.aliases] overrides fuzzy matching; 1-cycle and 2-cycle aliases both fail loud
+    monkeypatch.setattr(
+        config,
+        "get",
+        lambda sec, key=None: {"fast": "glm flash", "loop": "loop", "a": "b", "b": "a"}
+        if (sec, key) == ("llm", "aliases")
+        else None,
+    )
     assert models.resolve_name("fast") == "vercel:zai/glm-5.3-flash"
     with pytest.raises(config.ConfigError, match="circular"):
-        monkeypatch.setattr(config, "get", lambda sec, key=None: {"a": "b", "b": "a"} if (sec, key) == ("llm", "aliases") else None)
+        models.resolve_name("loop")
+    with pytest.raises(config.ConfigError, match="circular"):
         models.resolve_name("a")
 
 

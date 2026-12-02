@@ -18,6 +18,7 @@ from ko import _cli_shared, config, dirs, gmail, google_auth, logs, x
         (config.MissingKeyError("FOO_API_KEY is not set"), "config"),
         (config.ConfigError("bad [llm] table"), "config"),
         (google_auth.AuthError("'work' isn't signed in", fix="ko google auth work"), "auth"),
+        (LookupError("no gateway model matches 'nope'"), "not_found"),
         (RuntimeError("upstream 503"), "error"),
     ],
 )

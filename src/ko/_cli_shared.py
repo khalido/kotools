@@ -80,6 +80,8 @@ def _die_from(e: Exception, *, as_json: bool = False) -> NoReturn:
         _die(e.msg, as_json=as_json, code="auth", fix=e.fix)
     if isinstance(e, config.MissingKeyError | config.ConfigError):
         _die(str(e), as_json=as_json, code="config")
+    if isinstance(e, LookupError):
+        _die(str(e), as_json=as_json, code="not_found")
     _die(str(e), as_json=as_json)
 
 
