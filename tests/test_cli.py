@@ -467,15 +467,20 @@ def test_closed_stdout_exits_0_and_skips_error_log(tmp_path, args):
         "KO_CONFIG_DIR": str(tmp_path / "cfg"),
         "KO_CACHE_DIR": str(tmp_path / "cache"),
     }
-    p = subprocess.Popen(
-        [sys.executable, "-m", "ko.cli", *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    assert p.stdout is not None and p.stderr is not None
-    p.stdout.read(20)
-    p.stdout.close()
+    # Close the read end before launching so the very first stdout write hits EPIPE
+    # deterministically (small outputs like `ko prompt` otherwise fit in the pipe buffer).
+    r_fd, w_fd = os.pipe()
+    os.close(r_fd)
+    try:
+        p = subprocess.Popen(
+            [sys.executable, "-m", "ko.cli", *args],
+            stdout=w_fd,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+    finally:
+        os.close(w_fd)
+    assert p.stderr is not None
     err = p.stderr.read().decode()
     assert p.wait() == 0
     assert err == ""

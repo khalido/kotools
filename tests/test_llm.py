@@ -840,13 +840,18 @@ def test_decide_each_raises_a_missing_key_once(monkeypatch):
 
     from ko.config import MissingKeyError
 
+    calls = 0
+
     async def fake_run(self, text):
+        nonlocal calls
+        calls += 1
         raise MissingKeyError("OPENROUTER_API_KEY", "set it")
 
     monkeypatch.setattr(pydantic_ai.Agent, "run", fake_run)
     monkeypatch.setattr(llm, "resolve", lambda m: "test")
     with pytest.raises(MissingKeyError):
         llm.decide_each("q?", [1, 2], model="jev")
+    assert calls == 1
 
 
 def test_cli_decide_each(monkeypatch):

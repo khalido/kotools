@@ -14,17 +14,11 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 0. **`ko nb` (Gemini Notebook) and `ko contacts`: KO is building these with Antigravity.** The brief is below, under "Brief: notebook + contacts".
 1. **Google MCP rule, deadline 1 Feb 2027:** agents must reach Workspace through Google's MCP servers, and agents calling `ko gmail`/`cal`/`drive` over bash are in scope. Plan and sources: `docs/google-mcp.md`. Step 1 (read the MCP tool reference) and step 2 (prototype the Gmail MCP with an `is_agentic` client) come first.
 2. **One agent follow-ups** (`docs/ideas.md` "One agent: follow-ups"): KO's call on tool overlap; prompt caching. Also proposed, not built: `gmail draft send` refuses a draft with Gmail-only image links (gate in the module).
-3. **Small pre-push leftovers:**
-   - `ko fetch ::1` gives `InvalidURL` (code `error`) and `ko fetch https://` (no host) goes to the paid fallbacks; both should be `usage`.
-   - Tighten `test_decide_each_raises_a_missing_key_once` to count calls.
-   - AGENTS.md's destructive list is missing `gmail draft delete`.
-   - `ko prompt decide`: "use `--json` to threshold" (a text `error` cell passes `awk` thresholds).
-   - List the real error codes in AGENTS.md.
-4. **Key registry:** one table of API keys that `ko doctor` rows are generated from (advisor's one medium-sized build).
-5. Decide `ko brief`'s future (keep, fold into `ko ai`, or drop).
-6. Reddit in `ko fetch` is down (mirrors churn); the durable fix is Reddit's OAuth API (app "kotools" registered, see `fetch.py`).
-7. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
-8. Later: `lazy import` (PEP 810) for `_cli_shared.lazy()`; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
+3. **Key registry:** one table of API keys that `ko doctor` rows are generated from (advisor's one medium-sized build).
+4. Decide `ko brief`'s future (keep, fold into `ko ai`, or drop).
+5. Reddit in `ko fetch` is down (mirrors churn); the durable fix is Reddit's OAuth API (app "kotools" registered, see `fetch.py`).
+6. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
+7. Later: `lazy import` (PEP 810) for `_cli_shared.lazy()`; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
 
 ## Brief: notebook + contacts
 

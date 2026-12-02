@@ -815,8 +815,9 @@ def test_fetch_bare_host_goes_live_over_https(monkeypatch):
     assert seen[0] == "https://example.com/guide" and r.source == "live"
 
 
-@pytest.mark.parametrize("url", ["notaurl", "ftp://example.com/x"])
+@pytest.mark.parametrize("url", ["notaurl", "ftp://example.com/x", "::1", "https://"])
 def test_fetch_non_web_url_is_usage_and_skips_paid_fallbacks(monkeypatch, url):
+    monkeypatch.setattr(fetch.httpx, "get", lambda *a, **k: pytest.fail("fetched a non-URL"))
     monkeypatch.setattr(fetch, "_rescue", lambda *a, **k: pytest.fail("sent a non-URL to archives/Exa"))
     result = runner.invoke(app, ["fetch", url, "--json"])
     assert result.exit_code == 2

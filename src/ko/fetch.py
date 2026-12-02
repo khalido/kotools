@@ -808,7 +808,11 @@ def _fetch(
             url = f"https://doi.org/{doi_m.group(1)}"
         elif _BARE_HOST_RE.match(url):
             url = f"https://{url}"
-    if httpx.URL(url).scheme not in ("http", "https"):
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        parsed = None
+    if parsed is None or parsed.scheme not in ("http", "https") or not parsed.host:
         # Not a web address: no archive or paid fallback can find it either.
         raise FetchError(f"{url}: not a web URL (want http(s)://… or a DOI)", "usage")
     try:
