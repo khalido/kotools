@@ -303,6 +303,34 @@ def _pdf_name(url: str) -> str:
     return stem if stem.lower().endswith(".pdf") else f"{stem}.pdf"
 
 
+_CODE_LANG_RE = re.compile(r"^[\w+#.-]+$")
+
+
+def _code_lang(pre) -> str | None:
+    """Language hint for a `<pre>` block (Prism/Highlight.js `language-*`/`lang-*`, Shiki/Starlight
+    `data-language`/`data-lang`, or `lang`), so rebuilding `<pre><code>` keeps trafilatura 2.4's
+    fenced language tags (` ```python `)."""
+    parent = pre.getparent()
+    elems = [e for e in (pre.find(".//code"), pre, parent) if e is not None]
+    for el in elems:
+        for attr in ("data-language", "data-lang"):
+            val = (el.get(attr) or "").strip()
+            if val and _CODE_LANG_RE.fullmatch(val):
+                return val
+        for tok in (el.get("class") or "").split():
+            for prefix in ("language-", "lang-"):
+                if tok.startswith(prefix):
+                    val = tok[len(prefix) :]
+                    if val and _CODE_LANG_RE.fullmatch(val):
+                        return val
+    for el in (pre.find(".//code"), pre):
+        if el is not None:
+            val = (el.get("lang") or "").strip()
+            if val and _CODE_LANG_RE.fullmatch(val):
+                return val
+    return None
+
+
 def _code_text(pre) -> str:
     """A `<pre>`'s code with its line breaks, which some highlighters leave to `<br>` or CSS."""
     for br in pre.iter("br"):
@@ -316,14 +344,19 @@ def _code_text(pre) -> str:
 
 def _extract(html: str, url: str) -> str | None:
     """Markdown from a page. Code blocks are rebuilt as a bare `<pre><code>` first: trafilatura
-    drops many highlighters' markup as link clutter or boilerplate, so docs lose their commands."""
+    drops many highlighters' markup as link clutter or boilerplate, so docs lose their commands.
+    Any language hint is carried onto `<code>` so trafilatura 2.4 keeps fenced language tags."""
     tree = trafilatura.load_html(html)
     if tree is None:
         return None
     for pre in list(tree.iter("pre")):
+        lang = _code_lang(pre)
         text = _code_text(pre)
         pre.clear(keep_tail=True)
-        SubElement(pre, "code").text = text
+        code = SubElement(pre, "code")
+        if lang:
+            code.set("class", f"language-{lang}")
+        code.text = text
     return trafilatura.extract(
         tree, url=url, output_format="markdown", include_links=True, include_tables=True
     )

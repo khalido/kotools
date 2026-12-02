@@ -270,6 +270,21 @@ def test_extract_keeps_code_blocks_and_their_lines(block):
     assert "uv build\nuv publish" in text
 
 
+@pytest.mark.parametrize(
+    "block,expected_lang",
+    [
+        pytest.param('<pre><code class="language-python">print(1)\nprint(2)</code></pre>', "python", id="code-language-class"),
+        pytest.param('<pre class="lang-bash"><code>uv sync\nuv run pytest</code></pre>', "bash", id="pre-lang-class"),
+        pytest.param('<pre data-language="ts"><code>const x: number = 1\nconst y = 2</code></pre>', "ts", id="shiki-data-language"),
+        pytest.param('<div class="highlight language-rust"><pre><code>fn main() {}\n// ok</code></pre></div>', "rust", id="wrapper-language-class"),
+        pytest.param('<pre lang="sql"><code>SELECT 1;\nSELECT 2;</code></pre>', "sql", id="pre-lang-attr"),
+    ],
+)
+def test_extract_preserves_code_language_hints(block, expected_lang):
+    text = fetch._extract(_page(block), "https://example.com/docs")
+    assert f"```{expected_lang}\n" in text
+
+
 def test_extract_survives_a_control_character_in_code():
     text = fetch._extract(_page("<pre><code>before\x0cafter\nnext</code></pre>"), "https://example.com/docs")
     assert "beforeafter" in text

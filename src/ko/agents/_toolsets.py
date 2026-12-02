@@ -17,12 +17,11 @@ from ko import arxiv as arxiv_mod
 from ko import book as book_mod
 from ko import doc as doc_mod
 from ko import exa as exa_mod
-from ko import fetch as fetch_mod
 from ko import hf as hf_mod
 from ko import hn as hn_mod
 from ko import papers as papers_mod
 from ko import tmdb as tmdb_mod
-from ko._cli_shared import _BUGS
+from ko._cli_shared import _BUGS, lazy
 from ko.agents import _files as _files_mod
 from ko.arxiv import SearchResult as ArxivResult
 from ko.config import MissingKeyError
@@ -31,6 +30,8 @@ from ko.exa import ExaResult
 from ko.hf import Paper
 from ko.hn import Story
 from ko.papers import Work
+
+fetch_mod = lazy("fetch")  # defers trafilatura (~78 ms) until fetch_url actually runs
 
 
 def _try(label: str, fn, *args, **kwargs):

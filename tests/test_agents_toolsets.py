@@ -112,3 +112,17 @@ def test_exa_search_docstring_states_the_highlights_contract():
     doc = _toolsets.exa_search.__doc__ or ""
     assert "highlights" in doc
     assert "exa_get" in doc and "fetch_url" in doc
+
+
+def test_toolsets_import_does_not_load_trafilatura():
+    """`fetch_mod` is lazy so `ko ai` doesn't pay trafilatura's ~78 ms import until `fetch_url` runs."""
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-c", "import sys, ko.agents._toolsets; assert 'trafilatura' not in sys.modules"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0, r.stderr

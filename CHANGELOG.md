@@ -27,6 +27,7 @@ Cut a release with the repo's `/release` skill.
 - `ko book` shows the book's description and subjects from Open Library. `ko ai` and `ko agent tv` gain critics' reviews, what's in cinemas, and books.
 
 ### Changed
+- `ko fetch` preserves code-block language hints (`class="language-*"`, `data-language`, `lang`) across highlighter cleanup so trafilatura 2.4 emits language-tagged fences (```` ```python ````); `ko ai` lazy-loads `ko.fetch` to skip trafilatura's ~78 ms import until `fetch_url` is called.
 - `ko ai` is the one agent: it loads a research, code or what-to-watch how-to when a question needs one. `ko agent research|repo|tv` still work, as hidden aliases for `ko ai` (basic tier, so `-m smart` for the old research default); their memory moved into `ko ai`'s. Each run has a budget, $1 by default (`--budget`, `[agents] budget`): it winds down to an answer before going over. Tool results over 20k characters (whole papers) are saved to disk and read back in parts instead of being re-sent with every request; a smart research question went from $1.84-$3.72 to $0.71.
 - `ko ai` catches a run that keeps repeating the same tool call, result or text, tells the model to change approach, and says so on stderr (`[note] loop: …`).
 - `ko gmail draft update` keeps the draft's attachments (it used to refuse, or drop them with `--force`); `--attach` adds files, `--drop-attachments` removes the old ones. Images shown inline by the old body are dropped and listed.
