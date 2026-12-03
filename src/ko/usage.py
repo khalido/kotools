@@ -38,6 +38,9 @@ _WINDOWS = {"5h": timedelta(hours=5), "session": timedelta(hours=5)}
 _WEEKLY = {"Claude", "Antigravity"}
 # tokscale's --json drops a provider it can't read (expired login) without a word; these must show.
 EXPECTED = ("Claude", "Antigravity")
+# No projection before this share of the window: 0.3% a minute into a 5-hour window "runs out"
+# before the reset. 5% is 15 minutes of a 5-hour window, 8.4 hours of a week.
+MIN_ELAPSED = 0.05
 
 CLIENT_NAMES = {
     "claude": "Claude Code",
@@ -78,9 +81,15 @@ class Limit:
 
     @property
     def at_reset(self) -> float | None:
-        """Percent used by the reset at the pace so far."""
+        """Percent used by the reset at the pace so far; None before MIN_ELAPSED of the window."""
         f = self.elapsed
-        return self.used / f if f and self.used else None
+        return self.used / f if f and f >= MIN_ELAPSED and self.used else None
+
+    @property
+    def too_early(self) -> bool:
+        """In use, but too little of the window gone to project from."""
+        f = self.elapsed
+        return bool(self.used and not self.no_allowance and f is not None and f < MIN_ELAPSED)
 
     @property
     def runs_out(self) -> datetime | None:
@@ -139,7 +148,7 @@ class Limit:
     def per_day_now(self) -> float | None:
         """Percent a day spent so far this window."""
         f = self.elapsed
-        return self.used / (f * self.window / timedelta(days=1)) if self._daily() and f else None
+        return self.used / (f * self.window / timedelta(days=1)) if self._daily() and f and f >= MIN_ELAPSED else None
 
 
 _TOKEN_KINDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning")  # sums to tokscale's day total
@@ -182,7 +191,8 @@ class Usage:
     days_back: list[Day]  # the last TREND_DAYS days, oldest first
     month_start: date
     today: date
-    missing: list[str]  # EXPECTED providers with no meters: tokscale couldn't read their login
+    missing: list[str]  # EXPECTED providers with no meters (tokscale's --json drops them silently)
+    missing_why: dict[str, str] = field(default_factory=dict)  # provider -> tokscale's own reason
     balances: list[billing.Balance] = field(default_factory=list)  # credits left, beside the plans
 
     @property
@@ -262,6 +272,25 @@ def _limits(rows: list[dict], now: datetime) -> list[Limit]:
     return out
 
 
+def _why(providers: list[str]) -> dict[str, str]:
+    """tokscale's reason a provider has no meters. Only its text view prints them (on stderr):
+    "Claude: rate-limited; retry in 3594s — skipped". A second fetch, so it only runs when one is
+    missing; Claude's 429 backoff stops it asking Anthropic again, other failures do re-ask."""
+    if not providers:
+        return {}
+    try:
+        p = subprocess.run(["bunx", TOKSCALE, "usage", "--light"], check=False, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return dict.fromkeys(providers, f"unknown: `tokscale usage --light` failed ({e})")
+    out = {}
+    for line in p.stderr.splitlines():
+        name, _, msg = line.partition(": ")
+        if name in providers and msg:
+            out[name] = msg.removesuffix(" — skipped")
+    none = f"unknown: `tokscale usage --light` exited {p.returncode}" if p.returncode else "unknown: tokscale gave no reason"
+    return {pr: out.get(pr, none) for pr in providers}
+
+
 def _since(today: date) -> date:
     """One graph call covers the month and the trend: whichever starts earlier."""
     return min(today.replace(day=1), today - timedelta(days=TREND_DAYS - 1))
@@ -313,12 +342,14 @@ def usage() -> Usage:
         raise RuntimeError("tokscale's JSON changed shape: usage wants a list, graph an object")  # noqa: TRY004 — upstream data, not our bug
     limits = _limits(rows, now)
     agents, days_back = _tally(graph, today)
+    missing = [p for p in EXPECTED if not any(lim.provider == p for lim in limits)]
     return Usage(
         limits=limits,
         agents=agents,
         days_back=days_back,
         month_start=today.replace(day=1),
         today=today,
-        missing=[p for p in EXPECTED if not any(lim.provider == p for lim in limits)],
+        missing=missing,
+        missing_why=_why(missing),
         balances=balances,
     )

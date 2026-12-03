@@ -1732,7 +1732,9 @@ def usage(
     except Exception as e:
         _die_from(e, as_json=as_json)
     for p in u.missing:
-        typer.echo(f"no {p} limits: tokscale couldn't read the login — see `bunx {usage_mod.TOKSCALE} usage --light`", err=True)
+        why = u.missing_why.get(p, "unknown")
+        more = f" — see `bunx {usage_mod.TOKSCALE} usage --light`" if why.startswith("unknown") else ""
+        typer.echo(f"no {p} limits: {why} (tokscale){more}", err=True)
     if as_json:
         def iso(d):
             return d.isoformat() if d else None
@@ -1744,7 +1746,7 @@ def usage(
                     "resets_at": iso(lim.resets_at),
                     "window_hours": lim.window.total_seconds() / 3600 if lim.window else None,
                     "cached": lim.cached, "no_allowance": lim.no_allowance, "as_of": iso(lim.now), "elapsed": lim.elapsed, "at_reset": lim.at_reset, "runs_out": iso(lim.runs_out),
-                    "days_early": lim.days_early, "ran_out": lim.ran_out, "reset_since": lim.reset_since,
+                    "days_early": lim.days_early, "ran_out": lim.ran_out, "too_early": lim.too_early, "reset_since": lim.reset_since,
                     "left": lim.left, "days_left": lim.days_left, "even": lim.even,
                     "per_day_left": lim.per_day_left, "per_day_now": lim.per_day_now,
                 }
@@ -1759,7 +1761,7 @@ def usage(
                 ],
                 "total": u.month_total, "per_day": u.per_day, "month_pace": u.month_pace,
             },
-            "missing": u.missing,
+            "missing": u.missing, "missing_why": u.missing_why,
             "balances": [b.as_json() for b in u.balances],
         })
         return
@@ -1780,6 +1782,8 @@ def usage(
             pace = f"runs out {_local_time(lim.runs_out, u.today)}"
             if lim.days_early is not None:
                 pace += f", {lim.days_early:.1f} days early"
+        elif lim.too_early:
+            pace = "too early to tell"
         elif lim.at_reset is not None:
             pace = f"~{lim.at_reset:.0f}% at reset"
         else:

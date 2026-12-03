@@ -91,6 +91,22 @@ def test_budget_what_a_day_can_spend_to_the_reset():
     assert over.ran_out
 
 
+def test_no_projection_a_minute_into_a_window():
+    rows = [{"provider": "Antigravity", "account": {"label": "Gemini Models"}, "metrics": [
+        {"label": "5h", "used_percent": 0.3, "resets_at": (NOW + timedelta(hours=5) - timedelta(seconds=53)).isoformat()}]}]
+    (lim,) = um._limits(rows, NOW)
+    assert lim.too_early and lim.at_reset is None and lim.runs_out is None  # was "runs out" 6 min before reset
+
+
+def test_why_reads_tokscales_reasons(monkeypatch):
+    err = "Claude: rate-limited; retry in 3594s — skipped\nOpenCode Go: key expired — skipped\n"
+    monkeypatch.setattr(um.subprocess, "run", lambda *a, **k: um.subprocess.CompletedProcess(a, 0, "", err))
+    assert um._why(["Claude", "Antigravity"]) == {"Claude": "rate-limited; retry in 3594s", "Antigravity": "unknown: tokscale gave no reason"}
+    assert um._why([]) == {}
+    monkeypatch.setattr(um.subprocess, "run", lambda *a, **k: um.subprocess.CompletedProcess(a, 1, "", ""))
+    assert um._why(["Claude"]) == {"Claude": "unknown: `tokscale usage --light` exited 1"}
+
+
 def test_a_reading_from_before_a_reset_that_has_passed_is_flagged():
     old = NOW - timedelta(days=2)
     rows = [{"provider": "Claude", "freshness": {"fetched_at": int(old.timestamp()), "stale": True},
@@ -121,6 +137,7 @@ def _fake(monkeypatch, quota=None):
             return json.dumps(_quota(datetime.now(UTC)) if quota is None else quota)
         return json.dumps(_graph(TODAY, TODAY))  # the real clock: keep every day in this month
     monkeypatch.setattr(um, "_tokscale", run)
+    monkeypatch.setattr(um, "_why", lambda ps: dict.fromkeys(ps, "rate-limited; retry in 3594s"))
     monkeypatch.setattr(um.billing, "PROVIDERS", [
         lambda: um.billing.Balance("ai-gateway", remaining=35.3, total=145.0, used=109.7),
         lambda: um.billing.Balance("openrouter", error="OPENROUTER_API_KEY not set"),
@@ -144,7 +161,7 @@ def test_cli_text(monkeypatch):
 def test_a_vendor_tokscale_could_not_read_is_named(monkeypatch):
     _fake(monkeypatch, quota=[q for q in _quota(datetime.now(UTC)) if q["provider"] != "Claude"])
     r = CliRunner().invoke(app, ["usage"])
-    assert r.exit_code == 0 and "no Claude limits" in r.stderr and "Antigravity" not in r.stderr
+    assert r.exit_code == 0 and "no Claude limits: rate-limited; retry in 3594s" in r.stderr and "Antigravity" not in r.stderr
 
 
 def test_cli_json(monkeypatch):
