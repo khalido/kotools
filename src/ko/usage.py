@@ -6,6 +6,7 @@ LiteLLM, and asks each vendor for its real quota. ko only shapes two of its JSON
 
 - `tokscale usage --json`: each vendor's own limit meters (Claude, Antigravity, Copilot…). These
   count every device and surface. It reads the vendors' saved logins (Keychain, `agy`'s token).
+  Asked at most every QUOTA_TTL; the last reading is kept in ko's cache dir.
 - `tokscale graph --since`: this Mac's local logs, per day and agent: calls, tokens, cost at API
   list prices. One call covers this month and the last week's trend.
   Sessions on other machines, claude.ai and cloud sessions aren't in it.
@@ -25,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from ko import billing
+from ko import billing, dirs
 from ko.config import ConfigError
 
 # Exact pin, bumped on purpose: bunx has no lockfile, and tokscale reads the vendors' logins.
@@ -38,6 +39,12 @@ _WINDOWS = {"5h": timedelta(hours=5), "session": timedelta(hours=5)}
 _WEEKLY = {"Claude", "Antigravity"}
 # tokscale's --json drops a provider it can't read (expired login) without a word; these must show.
 EXPECTED = ("Claude", "Antigravity")
+# Vendor limits are a week's picture: ask at most every 15 minutes. tokscale's own cache is 60 s,
+# and Anthropic's usage endpoint rate-limits a login that asks often (every Claude session asks too).
+QUOTA_TTL = timedelta(minutes=15)
+# A vendor tokscale drops (rate-limited, login expired) keeps its last reading this long, marked cached.
+QUOTA_KEEP = timedelta(hours=24)
+
 # No projection before this share of the window: 0.3% a minute into a 5-hour window "runs out"
 # before the reset. 5% is 15 minutes of a 5-hour window, 8.4 hours of a week.
 MIN_ELAPSED = 0.05
@@ -192,7 +199,8 @@ class Usage:
     month_start: date
     today: date
     missing: list[str]  # EXPECTED providers with no meters (tokscale's --json drops them silently)
-    missing_why: dict[str, str] = field(default_factory=dict)  # provider -> tokscale's own reason
+    missing_why: dict[str, str] = field(default_factory=dict)  # each missing provider -> tokscale's reason
+    kept_why: dict[str, str] = field(default_factory=dict)  # showing its last reading -> why no fresh one
     balances: list[billing.Balance] = field(default_factory=list)  # credits left, beside the plans
 
     @property
@@ -251,7 +259,8 @@ def _limits(rows: list[dict], now: datetime) -> list[Limit]:
         fresh = p.get("freshness") or {}
         if fresh.get("stale") and not isinstance(fresh.get("fetched_at"), int | float):
             raise RuntimeError(f"tokscale's {provider} reading is cached but says nothing of when it was taken: {fresh}")
-        seen = datetime.fromtimestamp(fresh["fetched_at"], UTC) if fresh.get("stale") else now
+        at = fresh.get("fetched_at")
+        seen = datetime.fromtimestamp(at, UTC) if isinstance(at, int | float) else now  # pace from the reading
         for m in p.get("metrics") or []:
             label = m.get("label") or "?"
             window = _WINDOWS.get(label.lower()) or (timedelta(days=7) if provider in _WEEKLY else None)
@@ -265,7 +274,7 @@ def _limits(rows: list[dict], now: datetime) -> list[Limit]:
                 window=window,
                 now=seen,
                 cached=bool(fresh.get("stale")),
-                reset_since=bool(fresh.get("stale") and resets_at and resets_at <= now),
+                reset_since=bool(resets_at and resets_at <= now),  # any older reading: tokscale's or ko's cache
                 no_allowance=provider == "Copilot" and float(m.get("used_percent") or 0) >= 100
                 and not m.get("remaining_label"),
             ))
@@ -289,6 +298,35 @@ def _why(providers: list[str]) -> dict[str, str]:
             out[name] = msg.removesuffix(" — skipped")
     none = f"unknown: `tokscale usage --light` exited {p.returncode}" if p.returncode else "unknown: tokscale gave no reason"
     return {pr: out.get(pr, none) for pr in providers}
+
+
+def _quota(now: datetime) -> tuple[list[dict], dict[str, str]]:
+    """tokscale's vendor limits, asked at most once per QUOTA_TTL (cached in ko's cache dir). Every
+    row is stamped with when it was read; a vendor the new reading drops keeps its last rows, marked
+    stale, for QUOTA_KEEP. Returns the rows and tokscale's reason for each vendor it dropped."""
+    path = dirs.cache_dir() / "usage" / "quota.json"
+    try:
+        cached = json.loads(path.read_text())
+    except (OSError, ValueError):
+        cached = {}
+    if not isinstance(cached, dict) or not isinstance(cached.get("rows"), list):
+        cached = {}  # hand-edited or old shape: start over
+    t = int(now.timestamp())
+    if cached and 0 <= t - cached.get("at", 0) < QUOTA_TTL.total_seconds():
+        return cached["rows"], cached.get("why") or {}
+    rows = _json(_tokscale("usage", "--json"), "usage")
+    if not isinstance(rows, list):
+        raise RuntimeError("tokscale's JSON changed shape: usage wants a list")  # noqa: TRY004 — upstream data, not our bug
+    for r in rows:
+        r["freshness"] = r.get("freshness") or {"fetched_at": t, "stale": False}
+    dropped = [p for p in EXPECTED if not any(r.get("provider") == p for r in rows)]
+    why = _why(dropped)
+    for r in cached.get("rows") or []:
+        at = (r.get("freshness") or {}).get("fetched_at") or 0
+        if r.get("provider") in dropped and t - at < QUOTA_KEEP.total_seconds():
+            rows.append({**r, "freshness": {"fetched_at": at, "stale": True}})
+    dirs.write_atomic(path, json.dumps({"at": t, "rows": rows, "why": why}))
+    return rows, why
 
 
 def _since(today: date) -> date:
@@ -330,16 +368,15 @@ def usage() -> Usage:
     """Limits, this month's local cost and the credit balances; every call runs side by side."""
     today = datetime.now().date()  # once: a run that crosses midnight keeps one "today"; tokscale buckets days in local time
     with ThreadPoolExecutor(2 + len(billing.PROVIDERS)) as pool:
-        q = pool.submit(_tokscale, "usage", "--json")
+        q = pool.submit(_quota, datetime.now(UTC))
         g = pool.submit(_tokscale, "graph", "--since", _since(today).isoformat(), "--no-spinner")
         b = [(fn, pool.submit(fn)) for fn in billing.PROVIDERS]
-        q_out, g_out = q.result(), g.result()
+        (rows, why), g_out = q.result(), g.result()
         balances = [_balance(fn, f) for fn, f in b]
     now = datetime.now(UTC)
-    rows = _json(q_out, "usage")
     graph = _json(g_out, "graph")
-    if not isinstance(rows, list) or not isinstance(graph, dict):
-        raise RuntimeError("tokscale's JSON changed shape: usage wants a list, graph an object")  # noqa: TRY004 — upstream data, not our bug
+    if not isinstance(graph, dict):
+        raise RuntimeError("tokscale's JSON changed shape: graph wants an object")  # noqa: TRY004 — upstream data, not our bug
     limits = _limits(rows, now)
     agents, days_back = _tally(graph, today)
     missing = [p for p in EXPECTED if not any(lim.provider == p for lim in limits)]
@@ -350,6 +387,7 @@ def usage() -> Usage:
         month_start=today.replace(day=1),
         today=today,
         missing=missing,
-        missing_why=_why(missing),
+        missing_why={p: why.get(p, "unknown: tokscale gave no meters") for p in missing},
+        kept_why={p: w for p, w in why.items() if p not in missing},
         balances=balances,
     )

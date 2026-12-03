@@ -1731,10 +1731,10 @@ def usage(
         u = usage_mod.usage()
     except Exception as e:
         _die_from(e, as_json=as_json)
-    for p in u.missing:
-        why = u.missing_why.get(p, "unknown")
-        more = f" — see `bunx {usage_mod.TOKSCALE} usage --light`" if why.startswith("unknown") else ""
-        typer.echo(f"no {p} limits: {why} (tokscale){more}", err=True)
+    for head, why_by in (("no {} limits", u.missing_why), ("{} limits are the last reading", u.kept_why)):
+        for p, why in why_by.items():
+            more = f" — see `bunx {usage_mod.TOKSCALE} usage --light`" if why.startswith("unknown") else ""
+            typer.echo(f"{head.format(p)}: {why} (tokscale){more}", err=True)
     if as_json:
         def iso(d):
             return d.isoformat() if d else None
@@ -1761,7 +1761,7 @@ def usage(
                 ],
                 "total": u.month_total, "per_day": u.per_day, "month_pace": u.month_pace,
             },
-            "missing": u.missing, "missing_why": u.missing_why,
+            "missing": u.missing, "missing_why": u.missing_why, "kept_why": u.kept_why,
             "balances": [b.as_json() for b in u.balances],
         })
         return

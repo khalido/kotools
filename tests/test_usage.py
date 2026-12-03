@@ -98,6 +98,36 @@ def test_no_projection_a_minute_into_a_window():
     assert lim.too_early and lim.at_reset is None and lim.runs_out is None  # was "runs out" 6 min before reset
 
 
+def test_limits_are_asked_at_most_every_15_minutes_and_a_dropped_vendor_keeps_its_reading(monkeypatch):
+    calls = []
+    quota = _quota(NOW)
+
+    def run(*args):
+        calls.append(args)
+        return json.dumps(quota)
+
+    monkeypatch.setattr(um, "_tokscale", run)
+    monkeypatch.setattr(um, "_why", lambda ps: dict.fromkeys(ps, "rate-limited; retry in 3594s"))
+    rows, why = um._quota(NOW)
+    assert rows[0]["freshness"] == {"fetched_at": int(NOW.timestamp()), "stale": False} and why == {}
+    um._quota(NOW + timedelta(minutes=14))
+    assert len(calls) == 1  # cached
+    quota = [q for q in _quota(NOW) if q["provider"] != "Claude"]  # Anthropic says 429
+    rows, why = um._quota(NOW + timedelta(minutes=16))
+    assert len(calls) == 2 and why == {"Claude": "rate-limited; retry in 3594s"}
+    claude = [r for r in rows if r["provider"] == "Claude"]
+    assert claude and claude[0]["freshness"] == {"fetched_at": int(NOW.timestamp()), "stale": True}
+    assert all(lim.cached for lim in um._limits(claude, NOW + timedelta(minutes=16)))
+    rows, _ = um._quota(NOW + timedelta(hours=25))
+    assert not any(r["provider"] == "Claude" for r in rows)  # past QUOTA_KEEP: gone
+
+
+def test_a_cached_reading_whose_reset_has_passed_is_flagged():
+    rows = [{"provider": "Claude", "freshness": {"fetched_at": int((NOW - timedelta(minutes=12)).timestamp()), "stale": False},
+             "metrics": [{"label": "Session", "used_percent": 100.0, "resets_at": (NOW - timedelta(minutes=10)).isoformat()}]}]
+    (lim,) = um._limits(rows, NOW)
+    assert lim.reset_since and not lim.ran_out  # ko's 15-minute cache outlived the 5-hour window
+
 def test_why_reads_tokscales_reasons(monkeypatch):
     err = "Claude: rate-limited; retry in 3594s — skipped\nOpenCode Go: key expired — skipped\n"
     monkeypatch.setattr(um.subprocess, "run", lambda *a, **k: um.subprocess.CompletedProcess(a, 0, "", err))
