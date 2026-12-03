@@ -1744,13 +1744,18 @@ def usage(
                     "resets_at": iso(lim.resets_at),
                     "window_hours": lim.window.total_seconds() / 3600 if lim.window else None,
                     "cached": lim.cached, "no_allowance": lim.no_allowance, "as_of": iso(lim.now), "elapsed": lim.elapsed, "at_reset": lim.at_reset, "runs_out": iso(lim.runs_out),
+                    "left": lim.left, "days_left": lim.days_left, "even": lim.even,
+                    "per_day_left": lim.per_day_left, "per_day_now": lim.per_day_now,
                 }
                 for lim in u.limits
             ],
             "local": {
                 "month_start": iso(u.month_start), "today": iso(u.today), "month_days": u.days,
                 "agents": [asdict(a) for a in u.agents],
-                "days": [{"date": iso(d), **asdict(t)} for d, t in u.days_back],
+                "days": [
+                    {"date": iso(d.date), **asdict(d.total), "agents": {n: asdict(t) for n, t in d.agents.items()}}
+                    for d in u.days_back
+                ],
                 "total": u.month_total, "per_day": u.per_day, "month_pace": u.month_pace,
             },
             "missing": u.missing,
@@ -1761,7 +1766,7 @@ def usage(
     idle = [lim for lim in u.limits if not lim.used]
     none = [lim for lim in u.limits if lim.no_allowance]
     typer.echo("Limits, every device")
-    rows = [["", "used", "resets", "at this pace"]]
+    rows = [["", "used", "even", "resets", "%/day left", "at this pace"]]
     if not started:
         rows = []
     for lim in started:
@@ -1775,7 +1780,11 @@ def usage(
         if lim.cached:
             pace += f" (cached {_local_time(lim.now, u.today)})"
         resets = _local_time(lim.resets_at, u.today) if lim.resets_at else "–"
-        rows.append([name, f"{lim.used:.0f}%", resets, pace])
+        even = f"{lim.even:.0f}%" if lim.even is not None else "–"
+        daily = f"{lim.per_day_left:.0f}%" if lim.per_day_left is not None else "–"
+        if lim.per_day_now is not None:
+            daily += f" (now {lim.per_day_now:.0f}%)"
+        rows.append([name, f"{lim.used:.0f}%", even, resets, daily, pace])
     for line in _table(rows) if rows else []:
         typer.echo(f"  {line}")
     if idle:
@@ -1797,9 +1806,10 @@ def usage(
     typer.echo(f"  {_money(u.per_day)}/day, on pace for {_money(u.month_pace)} in {u.today:%B}")
     typer.echo("")
     typer.echo("Last 7 days, every agent")
-    top = max((t.cost for _, t in u.days_back), default=0) or 1
-    rows = [[f"{d:%a %-d}", _money(t.cost), "█" * round(20 * t.cost / top) or "·", f"{_big(t.calls)} calls", f"{_big(t.tokens)} tokens"]
-            for d, t in u.days_back]
+    top = max((d.total.cost for d in u.days_back), default=0) or 1
+    rows = [[f"{d.date:%a %-d}", _money(d.total.cost), "█" * round(20 * d.total.cost / top) or "·",
+             f"{_big(d.total.calls)} calls", f"{_big(d.total.tokens)} tokens"]
+            for d in u.days_back]
     for line in _table(rows):
         typer.echo(f"  {line}")
     if u.balances:

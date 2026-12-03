@@ -88,6 +88,45 @@ class Limit:
         start = self.resets_at - self.window
         return start + (self.now - start) * (100 / self.used)
 
+    # Budget numbers, owned here so the table and --json consumers (jaldi's HUD) read the same values. Percent and %/day; per-day
+    # only for windows of a day or more (a 5-hour meter's "per day" means nothing).
+    @property
+    def left(self) -> float | None:
+        """Percent left; over 100% used stays negative, never clamped."""
+        return None if self.no_allowance else 100 - self.used
+
+    @property
+    def days_left(self) -> float | None:
+        """Days to the reset, as of the reading; an unused meter has its whole window ahead (it
+        starts on first use). None once the reset has passed: the reading is stale."""
+        if not self.window:
+            return None
+        if not self.resets_at:
+            return self.window / timedelta(days=1)
+        d = (self.resets_at - self.now) / timedelta(days=1)
+        return d if d > 0 else None
+
+    @property
+    def even(self) -> float | None:
+        """Percent used by now if spent evenly across the window."""
+        f = self.elapsed
+        return 100 * f if f is not None else (0.0 if self.window and not self.resets_at else None)
+
+    def _daily(self) -> bool:
+        return bool(self.window and self.window >= timedelta(days=1))
+
+    @property
+    def per_day_left(self) -> float | None:
+        """Percent a day that lasts until the reset."""
+        d = self.days_left
+        return self.left / d if self._daily() and d and self.left is not None else None
+
+    @property
+    def per_day_now(self) -> float | None:
+        """Percent a day spent so far this window."""
+        f = self.elapsed
+        return self.used / (f * self.window / timedelta(days=1)) if self._daily() and f else None
+
 
 _TOKEN_KINDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning")  # sums to tokscale's day total
 TREND_DAYS = 7
@@ -108,6 +147,13 @@ class Tally:
 
 
 @dataclass
+class Day:
+    date: date
+    total: Tally = field(default_factory=Tally)
+    agents: dict[str, Tally] = field(default_factory=dict)  # display name -> that agent's share
+
+
+@dataclass
 class AgentCost:
     client: str  # tokscale's id
     name: str
@@ -119,7 +165,7 @@ class AgentCost:
 class Usage:
     limits: list[Limit]
     agents: list[AgentCost]
-    days_back: list[tuple[date, Tally]]  # the last TREND_DAYS days, oldest first, every agent
+    days_back: list[Day]  # the last TREND_DAYS days, oldest first
     month_start: date
     today: date
     missing: list[str]  # EXPECTED providers with no meters: tokscale couldn't read their login
@@ -203,24 +249,25 @@ def _since(today: date) -> date:
     return min(today.replace(day=1), today - timedelta(days=TREND_DAYS - 1))
 
 
-def _tally(graph: dict, today: date) -> tuple[list[AgentCost], list[tuple[date, Tally]]]:
+def _tally(graph: dict, today: date) -> tuple[list[AgentCost], list[Day]]:
     """Per agent, today and this month; per day, the last TREND_DAYS (a day with no use is zero)."""
     month_start = today.replace(day=1)
-    trend = {today - timedelta(days=i): Tally() for i in range(TREND_DAYS)}
+    trend = {today - timedelta(days=i): Day(today - timedelta(days=i)) for i in range(TREND_DAYS)}
     agents: dict[str, AgentCost] = {}
     for day in graph.get("contributions") or []:
         d = date.fromisoformat(day["date"])
         for c in day.get("clients") or []:
             cid = c.get("client") or "?"
             if d in trend:
-                trend[d].add(c)
+                trend[d].total.add(c)
+                trend[d].agents.setdefault(CLIENT_NAMES.get(cid, cid), Tally()).add(c)
             if d >= month_start:
                 a = agents.setdefault(cid, AgentCost(cid, CLIENT_NAMES.get(cid, cid)))
                 a.month.add(c)
                 if d == today:
                     a.today.add(c)
     rows = sorted((a for a in agents.values() if a.month.cost or a.month.calls), key=lambda a: -a.month.cost)
-    return rows, sorted(trend.items())
+    return rows, [trend[d] for d in sorted(trend)]
 
 
 def _balance(fn, future) -> billing.Balance:

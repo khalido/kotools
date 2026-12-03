@@ -69,9 +69,23 @@ def test_month_by_agent_with_todays_share_and_a_week_by_day():
         ("Claude Code", 50.0, 150.0), ("Antigravity app", 0.0, 20.0), ("Antigravity CLI", 5.0, 5.0), ("OpenCode", 0.0, 0.0),
     ]  # opencode cost nothing but made calls: it stays
     assert agents[0].month.calls == 20 and agents[0].month.tokens == 2000
-    assert [d.day for d, _ in days] == [27, 28, 29, 30, 1, 2, 3]  # seven days, empty ones too
-    assert [t.cost for _, t in days][-4:] == [7.0, 120.0, 0.0, 55.0]
+    assert [d.date.day for d in days] == [27, 28, 29, 30, 1, 2, 3]  # seven days, empty ones too
+    assert [d.total.cost for d in days][-4:] == [7.0, 120.0, 0.0, 55.0]
+    assert {n: t.cost for n, t in days[-1].agents.items()} == {"Claude Code": 50.0, "Antigravity CLI": 5.0, "OpenCode": 0.0}
+    assert days[0].agents == {}
     assert um._since(date(2026, 12, 3)) == date(2026, 11, 27) and um._since(date(2026, 12, 20)) == date(2026, 12, 1)
+
+
+def test_budget_what_a_day_can_spend_to_the_reset():
+    weekly, session, _, unused, copilot, _ = um._limits(_quota(NOW), NOW)
+    # a day in at 30%: 70 left over 6 days is 11.7%/day, against 30%/day so far; even would be 14%
+    assert weekly.left == 70 and weekly.days_left == 6 and round(weekly.even) == 14
+    assert round(weekly.per_day_left, 1) == 11.7 and round(weekly.per_day_now) == 30
+    assert session.per_day_left is None and session.per_day_now is None and round(session.even) == 60  # 5 h: no per-day
+    assert (unused.left, unused.days_left, unused.even, round(unused.per_day_left, 1)) == (100, 7, 0, 14.3)
+    assert copilot.left is None and copilot.per_day_left is None
+    over = um._limits([{"provider": "Claude", "metrics": [{"label": "Weekly", "used_percent": 104.0}]}], NOW)[0]
+    assert over.left == -4  # over the limit shows as such, never clamped
 
 
 def test_a_cached_reading_paces_from_when_it_was_taken():
@@ -126,6 +140,9 @@ def test_cli_json(monkeypatch):
     assert d["local"]["total"] == 175.0 and d["local"]["agents"][0]["name"] == "Claude Code"
     assert d["local"]["agents"][0]["month"] == {"calls": 20, "tokens": 2000, "cost": 150.0}
     assert len(d["local"]["days"]) == 7 and d["local"]["days"][-1]["cost"] == 175.0
+    assert d["local"]["days"][-1]["agents"]["Claude Code"] == {"calls": 20, "tokens": 2000, "cost": 150.0}
+    weekly = d["limits"][0]
+    assert weekly["left"] == 70 and round(weekly["per_day_left"], 1) == 11.7 and round(weekly["per_day_now"]) == 30
     assert d["limits"][0]["window_hours"] == 168 and d["limits"][3]["resets_at"] is None
     gw, orr = d["balances"]
     assert gw["provider"] == "ai-gateway" and gw["remaining"] == 35.3 and gw["key_capped"] is False
