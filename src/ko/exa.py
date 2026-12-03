@@ -92,6 +92,17 @@ def _record_cost(response) -> None:
     last_cost = getattr(cost, "total", None)
 
 
+# Exa's notices on the last search: how the results were produced, written for the reader.
+# RESTRICTIONS_RELAXED = a `site:` or quoted phrase matched nothing, so Exa dropped it and
+# searched again. Never silent: the CLI prints them, the agent tool hands them to the model.
+last_notices: list[str] = []
+
+
+def _record_notices(response) -> None:
+    global last_notices
+    last_notices = [n.message for n in (getattr(response, "notices", None) or [])]
+
+
 def _client() -> Exa:
     from exa_py import Exa  # ~0.35 s — only when a search actually runs
 
@@ -147,7 +158,8 @@ def search(
     - `objective`: the goal the search serves (which pages should rank first, what to pull
       from them), apart from the query; Exa's advice for searches an agent makes.
 
-    Page text is capped at `max_chars` and marked when cut — see `_cap`.
+    Page text is capped at `max_chars` and marked when cut — see `_cap`. Exa's notices on
+    how the results were produced land in `last_notices`.
     """
     if include_domains and exclude_domains:
         raise ValueError(
@@ -190,6 +202,7 @@ def search(
         contents["max_age_hours"] = max_age_hours
     response = client.search(query, contents=contents or False, **kwargs)
     _record_cost(response)
+    _record_notices(response)
 
     return [
         ExaResult(

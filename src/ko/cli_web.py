@@ -297,6 +297,8 @@ def exa_search(
         _die_from(e, as_json=as_json)
     if note := exa_mod.cost_note():
         typer.echo(note, err=True)
+    for notice in exa_mod.last_notices:
+        typer.echo(f"[exa notice] {notice}", err=True)
     if not results:
         _no_results(f"No results for '{query}'.", as_json)
     if as_json:

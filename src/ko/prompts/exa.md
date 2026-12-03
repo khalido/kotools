@@ -25,6 +25,13 @@ return clean page content in the same call. Reach for it when you want *pages ab
 - **Name the kind of page in the query** ("The Wager review", "H100 pricing page"): on `auto`
   that steers results far more than anything else. Reviews of a book or film have their own
   commands with the recipe baked in: `ko book "<title>"` and `ko tv "<title>" -r`.
+- **Primary sources:** for a question an official source should settle (a regulation, a filing,
+  a guideline, official statistics), start the query with "Prefer a specific primary or official
+  answer page." Leave it off lookups, how-tos and quick facts: there it swaps the page that answers
+  for a generic official one.
+- **Exact phrases:** straight double quotes favour pages with the phrase but don't guarantee it;
+  check the text. If a `site:` or quoted phrase matches nothing, Exa drops it and says so on
+  stderr (`[exa notice] …`): those results ignored the restriction.
 - **`--category`**: focus the index — `'research paper'`, `news`, `company`, `pdf`, `'personal site'`,
   `'financial report'`, `people`. `--category 'research paper'` upgrades the old `--domains .edu` trick.
 - **`--domains .edu`** / `--domains <uni>` still works for labs/faculty/admissions pages.

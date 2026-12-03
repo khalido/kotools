@@ -73,15 +73,17 @@ def exa_search(
     since_months: int | None = None,
     start_published_date: str | None = None,
     end_published_date: str | None = None,
-) -> list[ExaResult]:
+) -> list[ExaResult] | dict:
     """Semantic web search. Returns title, URL, date, and `highlights` — the passages most
     relevant to the query, sized by relevance (~2,500 chars a result on average). Highlights
     are for TRIAGE and facts: to read a page in full, pass its URL to exa_get or fetch_url.
     `text` and `summary` come back null here by design. Results cover all time and all
-    categories unless you narrow them.
+    categories unless you narrow them. When Exa changed the search (a `site:` or quoted
+    phrase matched nothing, so it was dropped), you get {"notices": [...], "results": [...]}
+    instead: the results did not honour that restriction.
 
     Args:
-        query: what to retrieve; describe the pages you want, not a bag of keywords, and name the kind of page in it (e.g. 'The Wager book reviews'): that steers results more than the objective does.
+        query: what to retrieve; describe the pages you want, not a bag of keywords, and name the kind of page in it (e.g. 'The Wager book reviews'): that steers results more than the objective does. For a question an official source should settle (a regulation, a filing, a guideline, official statistics), start the query with "Prefer a specific primary or official answer page." Leave it off lookups, how-tos and quick facts, where it swaps the answering page for a generic official one. A phrase in straight double quotes is favoured, not guaranteed: check the page.
         objective: Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them.
         n: how many results (default 5).
         category: focus Exa's index; 'research paper' is the scholarly index.
@@ -91,7 +93,7 @@ def exa_search(
         start_published_date: earliest publish date, YYYY-MM-DD; overrides since_months.
         end_published_date: latest publish date, YYYY-MM-DD.
     """
-    return _try(
+    results = _try(
         "exa_search",
         exa_mod.search,
         query,
@@ -107,6 +109,9 @@ def exa_search(
         with_highlights=True,
         with_summary=False,
     )
+    if isinstance(results, list) and exa_mod.last_notices:
+        return {"notices": exa_mod.last_notices, "results": results}
+    return results
 
 
 @web.tool_plain

@@ -216,6 +216,37 @@ def test_search_records_its_cost_for_the_stderr_note(fake_client):
     assert exa.last_cost == 0.007 and exa.cost_note() == "[exa · $0.007]"
 
 
+_RELAXED = "No results matched the site restriction site:nope.example in the query; these results come from a search with that restriction removed."
+
+
+def _with_notice(fake_client, monkeypatch):
+    plain = fake_client.search
+
+    def search(query, **kwargs):
+        r = plain(query, **kwargs)
+        r.notices = [SimpleNamespace(code="RESTRICTIONS_RELAXED", path="/query", message=_RELAXED)]
+        return r
+
+    monkeypatch.setattr(fake_client, "search", search)
+
+
+def test_a_relaxed_restriction_is_never_silent(fake_client, monkeypatch):
+    """Exa drops a `site:`/quoted phrase that matched nothing and says so in `notices`: the CLI
+    prints it on stderr, the agent tool hands it to the model with the results."""
+    from typer.testing import CliRunner
+
+    from ko.agents import _toolsets
+    from ko.cli import app
+
+    search("q")
+    assert exa.last_notices == []  # none on a plain search, and none carried over
+    _with_notice(fake_client, monkeypatch)
+    r = CliRunner().invoke(app, ["exa", "search", "site:nope.example widgets"])
+    assert r.exit_code == 0 and f"[exa notice] {_RELAXED}" in r.stderr and _RELAXED not in r.stdout
+    out = _toolsets.exa_search("site:nope.example widgets", objective="find widgets")
+    assert out["notices"] == [_RELAXED] and out["results"][0].url == "https://example.com/a"
+
+
 def test_cli_default_is_highlights_and_long_shows_text(monkeypatch):
     from typer.testing import CliRunner
 
