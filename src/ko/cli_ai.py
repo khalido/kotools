@@ -1744,6 +1744,7 @@ def usage(
                     "resets_at": iso(lim.resets_at),
                     "window_hours": lim.window.total_seconds() / 3600 if lim.window else None,
                     "cached": lim.cached, "no_allowance": lim.no_allowance, "as_of": iso(lim.now), "elapsed": lim.elapsed, "at_reset": lim.at_reset, "runs_out": iso(lim.runs_out),
+                    "days_early": lim.days_early, "ran_out": lim.ran_out, "reset_since": lim.reset_since,
                     "left": lim.left, "days_left": lim.days_left, "even": lim.even,
                     "per_day_left": lim.per_day_left, "per_day_now": lim.per_day_now,
                 }
@@ -1771,8 +1772,14 @@ def usage(
         rows = []
     for lim in started:
         name = " · ".join(x for x in (lim.provider, lim.plan, lim.name) if x)
-        if lim.runs_out:
+        if lim.reset_since:
+            pace = "reset since this reading"
+        elif lim.ran_out:
+            pace = f"ran out {_local_time(lim.runs_out, u.today)}" if lim.runs_out else "ran out"
+        elif lim.runs_out:
             pace = f"runs out {_local_time(lim.runs_out, u.today)}"
+            if lim.days_early is not None:
+                pace += f", {lim.days_early:.1f} days early"
         elif lim.at_reset is not None:
             pace = f"~{lim.at_reset:.0f}% at reset"
         else:

@@ -52,10 +52,12 @@ def _graph(first: date, today: date):
 def test_pace_carries_the_rate_so_far_to_the_reset():
     weekly, session, five_h, unused, copilot, chat = um._limits(_quota(NOW), NOW)
     assert copilot.no_allowance and not chat.no_allowance  # no allowance vs genuinely used up
+    assert session.days_early is None  # 5 h: no days
     assert round(session.at_reset) == 133 and session.runs_out == NOW - timedelta(hours=3) + timedelta(hours=3.75)
     assert round(weekly.elapsed, 3) == round(1 / 7, 3)
     assert round(weekly.at_reset) == 210
     assert weekly.runs_out == NOW - timedelta(days=1) + timedelta(days=10 / 3)
+    assert round(weekly.days_early, 2) == round(7 - 10 / 3, 2) and not weekly.ran_out  # out on day 3.33 of 7
     assert (five_h.name, round(five_h.at_reset)) == ("Gemini Models · 5h", 50) and five_h.runs_out is None
     assert unused.resets_at is None and unused.at_reset is None  # epoch = never started
     assert copilot.window is None and copilot.at_reset is None  # unknown window: no guess
@@ -86,6 +88,18 @@ def test_budget_what_a_day_can_spend_to_the_reset():
     assert copilot.left is None and copilot.per_day_left is None
     over = um._limits([{"provider": "Claude", "metrics": [{"label": "Weekly", "used_percent": 104.0}]}], NOW)[0]
     assert over.left == -4  # over the limit shows as such, never clamped
+    assert over.ran_out
+
+
+def test_a_reading_from_before_a_reset_that_has_passed_is_flagged():
+    old = NOW - timedelta(days=2)
+    rows = [{"provider": "Claude", "freshness": {"fetched_at": int(old.timestamp()), "stale": True},
+             "metrics": [{"label": "Weekly", "used_percent": 100.0, "resets_at": (NOW - timedelta(days=1)).isoformat()}]}]
+    (lim,) = um._limits(rows, NOW)
+    assert lim.reset_since and lim.runs_out is None and lim.days_early is None and not lim.ran_out
+    rows[0]["freshness"] = {"stale": True}  # cached, but no time: tokscale changed shape
+    with pytest.raises(RuntimeError, match="cached"):
+        um._limits(rows, NOW)
 
 
 def test_a_cached_reading_paces_from_when_it_was_taken():
@@ -117,7 +131,7 @@ def test_cli_text(monkeypatch):
     _fake(monkeypatch)
     r = CliRunner().invoke(app, ["usage"])
     assert r.exit_code == 0, r.output
-    assert "Claude · Max 20x · Weekly" in r.stdout and "runs out" in r.stdout
+    assert "Claude · Max 20x · Weekly" in r.stdout and "days early" in r.stdout
     assert "unused: Antigravity Claude and GPT models" in r.stdout
     assert "Claude Code" in r.stdout and "$175" in r.stdout  # month total
     assert "Last 7 days" in r.stdout and "50 calls" in r.stdout  # today: five agents x 10
@@ -142,6 +156,7 @@ def test_cli_json(monkeypatch):
     assert len(d["local"]["days"]) == 7 and d["local"]["days"][-1]["cost"] == 175.0
     assert d["local"]["days"][-1]["agents"]["Claude Code"] == {"calls": 20, "tokens": 2000, "cost": 150.0}
     weekly = d["limits"][0]
+    assert weekly["ran_out"] is False and round(weekly["days_early"], 1) == 3.7
     assert weekly["left"] == 70 and round(weekly["per_day_left"], 1) == 11.7 and round(weekly["per_day_now"]) == 30
     assert d["limits"][0]["window_hours"] == 168 and d["limits"][3]["resets_at"] is None
     gw, orr = d["balances"]

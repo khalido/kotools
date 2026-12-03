@@ -64,6 +64,9 @@ class Limit:
     # Copilot sends a plan without an allowance (Premium reqs on Individual) as 100% used, and
     # tokscale leaves its "x/y left" label empty: that reads as "not in your plan", not used up.
     no_allowance: bool = False
+    # a cached reading taken before a reset that has since passed: its numbers are last window's.
+    # A field, not a property: only _limits knows the real time (`now` is the reading's).
+    reset_since: bool = False
 
     @property
     def elapsed(self) -> float | None:
@@ -83,10 +86,21 @@ class Limit:
     def runs_out(self) -> datetime | None:
         """When the meter hits 100% at the pace so far, if that's before the reset."""
         proj = self.at_reset
-        if not proj or proj < 100 or not self.resets_at or not self.window:
+        if self.reset_since or not proj or proj < 100 or not self.resets_at or not self.window:
             return None
         start = self.resets_at - self.window
         return start + (self.now - start) * (100 / self.used)
+
+    @property
+    def days_early(self) -> float | None:
+        """Days between running out and the reset: how long you'd be without it (daily windows only)."""
+        out = self.runs_out
+        return (self.resets_at - out) / timedelta(days=1) if out and self.resets_at and self._daily() else None
+
+    @property
+    def ran_out(self) -> bool:
+        """Already at or over the limit, as of the reading (runs_out is then in the past)."""
+        return not (self.no_allowance or self.reset_since) and self.used >= 100
 
     # Budget numbers, owned here so the table and --json consumers (jaldi's HUD) read the same values. Percent and %/day; per-day
     # only for windows of a day or more (a 5-hour meter's "per day" means nothing).
@@ -225,19 +239,23 @@ def _limits(rows: list[dict], now: datetime) -> list[Limit]:
         provider = p.get("provider") or "?"
         account = (p.get("account") or {}).get("label")
         fresh = p.get("freshness") or {}
+        if fresh.get("stale") and not isinstance(fresh.get("fetched_at"), int | float):
+            raise RuntimeError(f"tokscale's {provider} reading is cached but says nothing of when it was taken: {fresh}")
         seen = datetime.fromtimestamp(fresh["fetched_at"], UTC) if fresh.get("stale") else now
         for m in p.get("metrics") or []:
             label = m.get("label") or "?"
             window = _WINDOWS.get(label.lower()) or (timedelta(days=7) if provider in _WEEKLY else None)
+            resets_at = _when(m.get("resets_at"))
             out.append(Limit(
                 provider=provider,
                 name=f"{account} · {label}" if account else label,
                 plan=p.get("plan"),
                 used=float(m.get("used_percent") or 0),
-                resets_at=_when(m.get("resets_at")),
+                resets_at=resets_at,
                 window=window,
                 now=seen,
                 cached=bool(fresh.get("stale")),
+                reset_since=bool(fresh.get("stale") and resets_at and resets_at <= now),
                 no_allowance=provider == "Copilot" and float(m.get("used_percent") or 0) >= 100
                 and not m.get("remaining_label"),
             ))
@@ -281,14 +299,14 @@ def _balance(fn, future) -> billing.Balance:
 
 def usage() -> Usage:
     """Limits, this month's local cost and the credit balances; every call runs side by side."""
+    today = datetime.now().date()  # once: a run that crosses midnight keeps one "today"; tokscale buckets days in local time
     with ThreadPoolExecutor(2 + len(billing.PROVIDERS)) as pool:
         q = pool.submit(_tokscale, "usage", "--json")
-        g = pool.submit(_tokscale, "graph", "--since", _since(datetime.now().date()).isoformat(), "--no-spinner")
+        g = pool.submit(_tokscale, "graph", "--since", _since(today).isoformat(), "--no-spinner")
         b = [(fn, pool.submit(fn)) for fn in billing.PROVIDERS]
         q_out, g_out = q.result(), g.result()
         balances = [_balance(fn, f) for fn, f in b]
     now = datetime.now(UTC)
-    today = datetime.now().date()  # tokscale buckets days in local time
     rows = _json(q_out, "usage")
     graph = _json(g_out, "graph")
     if not isinstance(rows, list) or not isinstance(graph, dict):
