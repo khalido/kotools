@@ -1,0 +1,205 @@
+"""Coding-agent usage: subscription limits (all devices) and this Mac's token cost, via tokscale.
+
+tokscale (github.com/junhoyeo/tokscale, run through `bunx`) does the hard parts: it reads each
+agent's local logs, including Antigravity's undocumented SQLite/protobuf stores, prices them from
+LiteLLM, and asks each vendor for its real quota. ko only shapes two of its JSON reports:
+
+- `tokscale usage --json`: each vendor's own limit meters (Claude, Antigravity, Copilot…). These
+  count every device and surface. It reads the vendors' saved logins (Keychain, `agy`'s token).
+- `tokscale graph --month`: this Mac's local logs, per day and agent, costed at API list prices.
+  Sessions on other machines, claude.ai and cloud sessions aren't in it.
+
+Pace is linear: used so far over the time elapsed in the window, carried to the reset.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+
+from ko.config import ConfigError
+
+# Exact pin, bumped on purpose: bunx has no lockfile, and tokscale reads the vendors' logins.
+TOKSCALE = "tokscale@4.24.0"
+
+# Both vendors meter a 5-hour window (Claude calls it "Session") and a weekly one; Claude's
+# per-model meters ("Fable", "Opus") are weekly too. Other providers' windows aren't known, so
+# they get no pace.
+_WINDOWS = {"5h": timedelta(hours=5), "session": timedelta(hours=5)}
+_WEEKLY = {"Claude", "Antigravity"}
+# tokscale's --json drops a provider it can't read (expired login) without a word; these must show.
+EXPECTED = ("Claude", "Antigravity")
+
+CLIENT_NAMES = {
+    "claude": "Claude Code",
+    "antigravity-extension": "Antigravity app",  # tokscale's name; the desktop app's store
+    "antigravity-cli": "Antigravity CLI",
+    "antigravity": "Antigravity IDE",
+    "gemini": "Gemini CLI",
+    "codex": "Codex",
+    "opencode": "OpenCode",
+}
+
+
+@dataclass
+class Limit:
+    provider: str
+    name: str  # the meter: "weekly", "5h", "Fable", "Gemini Models · weekly"
+    plan: str | None
+    used: float  # percent, 0-100
+    resets_at: datetime | None  # None = the meter hasn't started (unused)
+    window: timedelta | None
+    # when the vendor reported `used`: now, or an older cached reading (tokscale's `freshness`)
+    now: datetime = field(repr=False, default_factory=lambda: datetime.now(UTC))
+    cached: bool = False
+
+    @property
+    def elapsed(self) -> float | None:
+        """Fraction of the window gone, 0-1; None when the window isn't known."""
+        if not (self.window and self.resets_at):
+            return None
+        f = 1 - (self.resets_at - self.now) / self.window
+        return f if 0 < f <= 1 else None
+
+    @property
+    def at_reset(self) -> float | None:
+        """Percent used by the reset at the pace so far."""
+        f = self.elapsed
+        return self.used / f if f and self.used else None
+
+    @property
+    def runs_out(self) -> datetime | None:
+        """When the meter hits 100% at the pace so far, if that's before the reset."""
+        proj = self.at_reset
+        if not proj or proj < 100 or not self.resets_at or not self.window:
+            return None
+        start = self.resets_at - self.window
+        return start + (self.now - start) * (100 / self.used)
+
+
+@dataclass
+class AgentCost:
+    client: str  # tokscale's id
+    name: str
+    today: float
+    month: float
+
+
+@dataclass
+class Usage:
+    limits: list[Limit]
+    agents: list[AgentCost]
+    month_start: date
+    today: date
+    missing: list[str]  # EXPECTED providers with no meters: tokscale couldn't read their login
+
+    @property
+    def days(self) -> int:
+        return (self.today - self.month_start).days + 1
+
+    @property
+    def days_in_month(self) -> int:
+        return calendar.monthrange(self.today.year, self.today.month)[1]
+
+    @property
+    def month_total(self) -> float:
+        return sum(a.month for a in self.agents)
+
+    @property
+    def per_day(self) -> float:
+        """Month cost over days so far, today counted whole: reads low early in the day."""
+        return self.month_total / self.days
+
+    @property
+    def month_pace(self) -> float:
+        return self.per_day * self.days_in_month
+
+
+def _tokscale(*args: str) -> str:
+    if not shutil.which("bunx"):
+        raise ConfigError("ko usage runs tokscale through bunx, which isn't installed — brew install bun")
+    p = subprocess.run(["bunx", TOKSCALE, *args], check=False, capture_output=True, text=True, timeout=300)
+    if p.returncode:
+        raise RuntimeError(f"tokscale {' '.join(args)} failed ({p.returncode}): {p.stderr.strip()[-300:]}")
+    return p.stdout
+
+
+def _json(out: str, what: str):
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise RuntimeError(f"tokscale {what} didn't return JSON: {out[:200]}") from None
+
+
+def _when(s: str | None) -> datetime | None:
+    """A reset time; the Unix epoch (tokscale's 'never started') and blanks are None."""
+    if not s:
+        return None
+    d = datetime.fromisoformat(s)
+    if d.tzinfo is None:  # a bare date (Copilot's monthly reset): local midnight
+        d = d.astimezone()
+    return None if d.year < 2000 else d
+
+
+def _limits(rows: list[dict], now: datetime) -> list[Limit]:
+    out = []
+    for p in rows:
+        provider = p.get("provider") or "?"
+        account = (p.get("account") or {}).get("label")
+        fresh = p.get("freshness") or {}
+        seen = datetime.fromtimestamp(fresh["fetched_at"], UTC) if fresh.get("stale") else now
+        for m in p.get("metrics") or []:
+            label = m.get("label") or "?"
+            window = _WINDOWS.get(label.lower()) or (timedelta(days=7) if provider in _WEEKLY else None)
+            out.append(Limit(
+                provider=provider,
+                name=f"{account} · {label}" if account else label,
+                plan=p.get("plan"),
+                used=float(m.get("used_percent") or 0),
+                resets_at=_when(m.get("resets_at")),
+                window=window,
+                now=seen,
+                cached=bool(fresh.get("stale")),
+            ))
+    return out
+
+
+def _agents(graph: dict, today: date) -> list[AgentCost]:
+    costs: dict[str, AgentCost] = {}
+    for day in graph.get("contributions") or []:
+        d = date.fromisoformat(day["date"])
+        for c in day.get("clients") or []:
+            cid = c.get("client") or "?"
+            a = costs.setdefault(cid, AgentCost(cid, CLIENT_NAMES.get(cid, cid), 0.0, 0.0))
+            cost = float(c.get("cost") or 0)
+            a.month += cost
+            if d == today:
+                a.today += cost
+    return sorted((a for a in costs.values() if a.month), key=lambda a: -a.month)
+
+
+def usage() -> Usage:
+    """Limits and this month's local cost; the two tokscale calls run side by side."""
+    with ThreadPoolExecutor(2) as pool:
+        q = pool.submit(_tokscale, "usage", "--json")
+        g = pool.submit(_tokscale, "graph", "--month", "--no-spinner")
+        q_out, g_out = q.result(), g.result()
+    now = datetime.now(UTC)
+    today = datetime.now().date()  # tokscale buckets days in local time
+    rows = _json(q_out, "usage")
+    graph = _json(g_out, "graph")
+    if not isinstance(rows, list) or not isinstance(graph, dict):
+        raise RuntimeError("tokscale's JSON changed shape: usage wants a list, graph an object")  # noqa: TRY004 — upstream data, not our bug
+    limits = _limits(rows, now)
+    return Usage(
+        limits=limits,
+        agents=_agents(graph, today),
+        month_start=today.replace(day=1),
+        today=today,
+        missing=[p for p in EXPECTED if not any(lim.provider == p for lim in limits)],
+    )

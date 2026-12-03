@@ -38,6 +38,7 @@ mcp_client_mod = lazy("mcp_client")
 prompt_mod = lazy("prompt")
 publish_mod = lazy("publish")
 ticktick_mod = lazy("ticktick")
+usage_mod = lazy("usage")
 agents = lazy("agents")  # pydantic-ai + every toolset: the bulk of the old startup
 
 # --- sub-apps ---
@@ -1706,6 +1707,82 @@ def billing(
                 f"{'':12}  key cap ${b.key_limit:.0f}: ${b.key_used:.2f} used, {state}{expires}",
                 err=b.key_capped,
             )
+
+
+def _local_time(d, today) -> str:
+    d = d.astimezone()
+    return d.strftime("today %H:%M") if d.date() == today else d.strftime("%a %-d %b %H:%M")
+
+
+def _money(v: float) -> str:
+    return f"${v:,.0f}" if v >= 10 else f"${v:,.2f}"
+
+
+@app.command("usage")
+def usage(
+    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
+) -> None:
+    """Coding-agent subscriptions: limits used and where they're heading (all devices), plus this
+    Mac's agent tokens this month at API prices. Runs tokscale via bunx."""
+    try:
+        u = usage_mod.usage()
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    for p in u.missing:
+        typer.echo(f"no {p} limits: tokscale couldn't read the login — see `bunx {usage_mod.TOKSCALE} usage --light`", err=True)
+    if as_json:
+        def iso(d):
+            return d.isoformat() if d else None
+
+        _emit_json({
+            "limits": [
+                {
+                    "provider": lim.provider, "plan": lim.plan, "name": lim.name, "used": lim.used,
+                    "resets_at": iso(lim.resets_at),
+                    "window_hours": lim.window.total_seconds() / 3600 if lim.window else None,
+                    "cached": lim.cached, "as_of": iso(lim.now), "elapsed": lim.elapsed, "at_reset": lim.at_reset, "runs_out": iso(lim.runs_out),
+                }
+                for lim in u.limits
+            ],
+            "local": {
+                "month_start": iso(u.month_start), "today": iso(u.today), "days": u.days,
+                "agents": [asdict(a) for a in u.agents],
+                "total": u.month_total, "per_day": u.per_day, "month_pace": u.month_pace,
+            },
+            "missing": u.missing,
+        })
+        return
+    started = [lim for lim in u.limits if lim.used]
+    idle = [lim for lim in u.limits if not lim.used]
+    typer.echo("Limits, every device")
+    rows = [["", "used", "resets", "at this pace"]]
+    if not started:
+        rows = []
+    for lim in started:
+        name = " · ".join(x for x in (lim.provider, lim.plan, lim.name) if x)
+        if lim.runs_out:
+            pace = f"runs out {_local_time(lim.runs_out, u.today)}"
+        elif lim.at_reset is not None:
+            pace = f"~{lim.at_reset:.0f}% at reset"
+        else:
+            pace = "–"
+        if lim.cached:
+            pace += f" (cached {_local_time(lim.now, u.today)})"
+        resets = _local_time(lim.resets_at, u.today) if lim.resets_at else "–"
+        rows.append([name, f"{lim.used:.0f}%", resets, pace])
+    for line in _table(rows) if rows else []:
+        typer.echo(f"  {line}")
+    if idle:
+        names = dict.fromkeys(f"{lim.provider} {lim.name.split(' · ')[0]}" for lim in idle)
+        typer.echo("  unused: " + ", ".join(names))
+    typer.echo("")
+    typer.echo(f"This Mac, {u.today:%B} so far ({u.days} days), at API prices")
+    rows = [["", "today", "month"]]
+    rows += [[a.name, _money(a.today), _money(a.month)] for a in u.agents]
+    rows.append(["total", _money(sum(a.today for a in u.agents)), _money(u.month_total)])
+    for line in _table(rows):
+        typer.echo(f"  {line}")
+    typer.echo(f"  {_money(u.per_day)}/day, on pace for {_money(u.month_pace)} in {u.today:%B}")
 
 
 @mcp_app.command("auth-info")

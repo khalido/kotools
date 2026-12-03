@@ -48,6 +48,7 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `mcp inspect\|call\|overview\|servers` | investigate/use MCP servers |
 | `refs [pull]\|setup\|add\|list` | manage ~/code reference clones |
 | `prompt [name]` | my kickoff briefs, by name |
+| `usage` | coding-agent subscriptions (Claude, Antigravity…): limit used, pace to reset (all devices), this Mac's tokens this month at API prices; via tokscale (`bunx`) |
 | `logs` / `billing` / `doctor` | local logs · spend · setup status |
 
 ## Principles

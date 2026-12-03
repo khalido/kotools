@@ -53,7 +53,7 @@ Task notes are markdown and render in the app.
 (the one agent: all toolsets + memory, loads research/code/watch how-tos on demand), `ko models`.
 
 **Misc** — `ko publish` (folder → Cloudflare), `ko mcp` (inspect/call MCP servers), `ko tv`,
-`ko brief`, `ko billing`, `ko logs`, `ko prompt`, `ko refs`, `ko doctor`.
+`ko brief`, `ko billing`, `ko usage` (coding-agent limits + pace), `ko logs`, `ko prompt`, `ko refs`, `ko doctor`.
 
 ## How to use it well
 

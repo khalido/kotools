@@ -1,0 +1,110 @@
+"""ko usage: shaping tokscale's quota + daily-cost JSON, pace maths, the CLI. No tokscale run."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+
+from typer.testing import CliRunner
+
+from ko import usage as um
+from ko.cli import app
+
+NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+TODAY = datetime.now().date()
+
+
+def _quota(now: datetime) -> list[dict]:
+    return [
+        {"provider": "Claude", "plan": "Max 20x", "metrics": [
+            # a day into the week at 30%: 210% by the reset, so it runs out on day 3.33
+            {"label": "Weekly", "used_percent": 30.0, "resets_at": (now + timedelta(days=6)).isoformat()},
+            # tokscale's name for the 5-hour window: 80% with 2 h left is 133% at reset
+            {"label": "Session", "used_percent": 80.0, "resets_at": (now + timedelta(hours=2)).isoformat()},
+        ]},
+        {"provider": "Antigravity", "account": {"label": "Gemini Models"}, "metrics": [
+            {"label": "5h", "used_percent": 10.0, "resets_at": (now + timedelta(hours=4)).isoformat()},
+        ]},
+        {"provider": "Antigravity", "account": {"label": "Claude and GPT models"}, "metrics": [
+            {"label": "weekly", "used_percent": 0.0, "resets_at": "1970-01-01T00:00:00Z"},
+        ]},
+        {"provider": "Copilot", "plan": "Individual", "metrics": [
+            {"label": "Premium reqs", "used_percent": 100.0, "resets_at": "2027-01-01"},
+        ]},
+    ]
+
+
+def _day(d: date, *clients):
+    return {"date": d.isoformat(), "clients": [{"client": c, "cost": v} for c, v in clients]}
+
+
+def _graph(first: date, today: date):
+    return {"contributions": [
+        _day(first, ("claude", 100.0), ("antigravity-extension", 20.0)),
+        _day(today, ("claude", 50.0), ("antigravity-cli", 5.0), ("opencode", 0.0)),
+    ]}
+
+
+def test_pace_carries_the_rate_so_far_to_the_reset():
+    weekly, session, five_h, unused, copilot = um._limits(_quota(NOW), NOW)
+    assert round(session.at_reset) == 133 and session.runs_out == NOW - timedelta(hours=3) + timedelta(hours=3.75)
+    assert round(weekly.elapsed, 3) == round(1 / 7, 3)
+    assert round(weekly.at_reset) == 210
+    assert weekly.runs_out == NOW - timedelta(days=1) + timedelta(days=10 / 3)
+    assert (five_h.name, round(five_h.at_reset)) == ("Gemini Models · 5h", 50) and five_h.runs_out is None
+    assert unused.resets_at is None and unused.at_reset is None  # epoch = never started
+    assert copilot.window is None and copilot.at_reset is None  # unknown window: no guess
+
+
+def test_month_costs_by_agent_with_todays_share():
+    agents = um._agents(_graph(date(2026, 12, 1), date(2026, 12, 3)), date(2026, 12, 3))
+    assert [(a.name, a.today, a.month) for a in agents] == [
+        ("Claude Code", 50.0, 150.0), ("Antigravity app", 0.0, 20.0), ("Antigravity CLI", 5.0, 5.0),
+    ]  # opencode spent nothing this month: no row
+
+
+def test_a_cached_reading_paces_from_when_it_was_taken():
+    rows = [{"provider": "Claude", "freshness": {"fetched_at": int((NOW - timedelta(days=1)).timestamp()), "stale": True},
+             "metrics": [{"label": "Weekly", "used_percent": 10.0, "resets_at": (NOW + timedelta(days=5)).isoformat()}]}]
+    (lim,) = um._limits(rows, NOW)
+    assert lim.cached and round(lim.elapsed, 3) == round(1 / 7, 3)  # a day in, as of the reading
+
+
+def _fake(monkeypatch, quota=None):
+    def run(*args):
+        if args[0] == "usage":
+            return json.dumps(_quota(datetime.now(UTC)) if quota is None else quota)
+        return json.dumps(_graph(TODAY, TODAY))  # the real clock: keep every day in this month
+    monkeypatch.setattr(um, "_tokscale", run)
+
+
+def test_cli_text(monkeypatch):
+    _fake(monkeypatch)
+    r = CliRunner().invoke(app, ["usage"])
+    assert r.exit_code == 0, r.output
+    assert "Claude · Max 20x · Weekly" in r.stdout and "runs out" in r.stdout
+    assert "unused: Antigravity Claude and GPT models" in r.stdout
+    assert "Claude Code" in r.stdout and "$175" in r.stdout  # month total
+    assert r.stderr == ""
+
+
+def test_a_vendor_tokscale_could_not_read_is_named(monkeypatch):
+    _fake(monkeypatch, quota=[q for q in _quota(datetime.now(UTC)) if q["provider"] != "Claude"])
+    r = CliRunner().invoke(app, ["usage"])
+    assert r.exit_code == 0 and "no Claude limits" in r.stderr and "Antigravity" not in r.stderr
+
+
+def test_cli_json(monkeypatch):
+    _fake(monkeypatch)
+    r = CliRunner().invoke(app, ["usage", "--json"])
+    d = json.loads(r.stdout)
+    assert d["local"]["total"] == 175.0 and d["local"]["agents"][0]["name"] == "Claude Code"
+    assert d["limits"][0]["window_hours"] == 168 and d["limits"][3]["resets_at"] is None
+
+
+def test_no_bun_is_a_config_error_naming_the_fix(monkeypatch):
+    monkeypatch.setattr(um.shutil, "which", lambda _: None)
+    r = CliRunner().invoke(app, ["usage", "--json"])
+    assert r.exit_code == 1
+    err = json.loads(r.stderr)
+    assert err["code"] == "config" and "brew install bun" in err["error"]

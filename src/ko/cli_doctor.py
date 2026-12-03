@@ -119,6 +119,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("fetch", "URL → markdown (articles, PDFs, Wayback)", "—", GREEN_NO_AUTH),
         ("arxiv", "arxiv search + paper → markdown", "arxiv2md binary", _found(arxiv2md, ("✗ missing", "red"))),
         ("doc", "PDF/Office/image → text; OCR for pages with no text layer", "LibreOffice for Office files (not .docx); OCR: the gateway key, or -e vision/tesseract", _found(soffice)),
+        ("usage", "coding-agent limits + local token cost (tokscale)", "bun (brew install bun)", _found(bool(shutil.which("bunx")))),
         ("ocr", "free OCR with `ko doc -e vision` (macOS)", "swiftc (xcode-select --install); losing lines? rm -r ~/Library/Caches/ko-vision-ocr", _found(bool(shutil.which("swiftc")))),
         ("pdf", "markdown → print-ready PDF (local)", "pango/cairo (brew install pango) + [pdf] brand", _pdf_status()),
         ("exa", "semantic web search (paid)", "EXA_API_KEY", _key_status("EXA_API_KEY")),
