@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from typer.testing import CliRunner
 
 from ko import usage as um
@@ -80,12 +81,22 @@ def test_a_cached_reading_paces_from_when_it_was_taken():
     assert lim.cached and round(lim.elapsed, 3) == round(1 / 7, 3)  # a day in, as of the reading
 
 
+@pytest.fixture(autouse=True)
+def _no_billing_calls(monkeypatch):
+    """Offline: `usage()` asks every billing provider, so no test reaches Vercel or OpenRouter."""
+    monkeypatch.setattr(um.billing, "PROVIDERS", [])
+
+
 def _fake(monkeypatch, quota=None):
     def run(*args):
         if args[0] == "usage":
             return json.dumps(_quota(datetime.now(UTC)) if quota is None else quota)
         return json.dumps(_graph(TODAY, TODAY))  # the real clock: keep every day in this month
     monkeypatch.setattr(um, "_tokscale", run)
+    monkeypatch.setattr(um.billing, "PROVIDERS", [
+        lambda: um.billing.Balance("ai-gateway", remaining=35.3, total=145.0, used=109.7),
+        lambda: um.billing.Balance("openrouter", error="OPENROUTER_API_KEY not set"),
+    ])
 
 
 def test_cli_text(monkeypatch):
@@ -99,6 +110,7 @@ def test_cli_text(monkeypatch):
     assert r.stderr == ""
     assert "not in plan: Copilot Premium reqs" in r.stdout
     assert "Copilot · Individual · Chat" in r.stdout and "Premium reqs  " not in r.stdout
+    assert "ai-gateway: $35.30 left" in r.stdout and "openrouter: OPENROUTER_API_KEY not set" in r.stdout
 
 
 def test_a_vendor_tokscale_could_not_read_is_named(monkeypatch):
@@ -115,6 +127,9 @@ def test_cli_json(monkeypatch):
     assert d["local"]["agents"][0]["month"] == {"calls": 20, "tokens": 2000, "cost": 150.0}
     assert len(d["local"]["days"]) == 7 and d["local"]["days"][-1]["cost"] == 175.0
     assert d["limits"][0]["window_hours"] == 168 and d["limits"][3]["resets_at"] is None
+    gw, orr = d["balances"]
+    assert gw["provider"] == "ai-gateway" and gw["remaining"] == 35.3 and gw["key_capped"] is False
+    assert orr["error"] == "OPENROUTER_API_KEY not set"
 
 
 def test_no_bun_is_a_config_error_naming_the_fix(monkeypatch):
@@ -123,3 +138,14 @@ def test_no_bun_is_a_config_error_naming_the_fix(monkeypatch):
     assert r.exit_code == 1
     err = json.loads(r.stderr)
     assert err["code"] == "config" and "brew install bun" in err["error"]
+
+
+def test_a_provider_that_throws_is_its_balance_error_not_a_failure(monkeypatch):
+    _fake(monkeypatch)
+
+    def odd():
+        raise TypeError("float() argument must be a string or a real number, not 'NoneType'")
+
+    monkeypatch.setattr(um.billing, "PROVIDERS", [odd])
+    d = json.loads(CliRunner().invoke(app, ["usage", "--json"]).stdout)
+    assert d["limits"] and d["balances"][0]["provider"] == "odd" and d["balances"][0]["error"].startswith("TypeError")

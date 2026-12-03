@@ -1684,9 +1684,7 @@ def billing(
     """Balance + recent usage across paid services (read-only): AI Gateway, OpenRouter."""
     balances = [fn() for fn in billing_mod.PROVIDERS]
     if as_json:
-        # key_capped is a property, so asdict() drops it — but it's the field an agent
-        # actually wants ("why did that call 403?"), so put it in explicitly.
-        payload = [{**asdict(b), "key_capped": b.key_capped} for b in balances]
+        payload = [b.as_json() for b in balances]
         typer.echo(json.dumps(payload, default=str))
         return
     for b in balances:
@@ -1727,7 +1725,8 @@ def usage(
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
     """Coding-agent subscriptions: limits used and where they're heading (all devices), plus this
-    Mac's agent calls, tokens and API-price cost: today, this month, the last week. Runs tokscale."""
+    Mac's agent calls, tokens and API-price cost: today, this month, the last week; then what's
+    left on the pay-as-you-go balances (AI Gateway, OpenRouter). Runs tokscale."""
     try:
         u = usage_mod.usage()
     except Exception as e:
@@ -1755,6 +1754,7 @@ def usage(
                 "total": u.month_total, "per_day": u.per_day, "month_pace": u.month_pace,
             },
             "missing": u.missing,
+            "balances": [b.as_json() for b in u.balances],
         })
         return
     started = [lim for lim in u.limits if lim.used and not lim.no_allowance]
@@ -1802,6 +1802,16 @@ def usage(
             for d, t in u.days_back]
     for line in _table(rows):
         typer.echo(f"  {line}")
+    if u.balances:
+        typer.echo("")
+        typer.echo("Credits")
+        for b in u.balances:
+            if b.error:
+                typer.echo(f"  {b.provider}: {b.error}")
+                continue
+            left = f"${b.remaining:.2f} left" if b.remaining is not None else "—"
+            cap = "; key cap reached, calls will fail" if b.key_capped else ""
+            typer.echo(f"  {b.provider}: {left}{cap}")
 
 
 @mcp_app.command("auth-info")

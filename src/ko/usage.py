@@ -9,6 +9,8 @@ LiteLLM, and asks each vendor for its real quota. ko only shapes two of its JSON
 - `tokscale graph --since`: this Mac's local logs, per day and agent: calls, tokens, cost at API
   list prices. One call covers this month and the last week's trend.
   Sessions on other machines, claude.ai and cloud sessions aren't in it.
+- `billing.PROVIDERS`: the pay-as-you-go balances (AI Gateway, OpenRouter), so one call answers
+  "what's left" for plans and credits alike. A missing key is that balance's `error`, never a failure.
 
 Pace is linear: used so far over the time elapsed in the window, carried to the reset.
 """
@@ -23,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
+from ko import billing
 from ko.config import ConfigError
 
 # Exact pin, bumped on purpose: bunx has no lockfile, and tokscale reads the vendors' logins.
@@ -120,6 +123,7 @@ class Usage:
     month_start: date
     today: date
     missing: list[str]  # EXPECTED providers with no meters: tokscale couldn't read their login
+    balances: list[billing.Balance] = field(default_factory=list)  # credits left, beside the plans
 
     @property
     def days(self) -> int:
@@ -219,12 +223,23 @@ def _tally(graph: dict, today: date) -> tuple[list[AgentCost], list[tuple[date, 
     return rows, sorted(trend.items())
 
 
+def _balance(fn, future) -> billing.Balance:
+    """A provider's answer; one that throws past billing's own excepts (an odd response shape)
+    is that balance's error, so a broken billing API never costs the limits."""
+    try:
+        return future.result()
+    except Exception as e:  # any provider failure is shown, not raised
+        return billing.Balance(fn.__name__, error=f"{type(e).__name__}: {e}")
+
+
 def usage() -> Usage:
-    """Limits and this month's local cost; the two tokscale calls run side by side."""
-    with ThreadPoolExecutor(2) as pool:
+    """Limits, this month's local cost and the credit balances; every call runs side by side."""
+    with ThreadPoolExecutor(2 + len(billing.PROVIDERS)) as pool:
         q = pool.submit(_tokscale, "usage", "--json")
         g = pool.submit(_tokscale, "graph", "--since", _since(datetime.now().date()).isoformat(), "--no-spinner")
+        b = [(fn, pool.submit(fn)) for fn in billing.PROVIDERS]
         q_out, g_out = q.result(), g.result()
+        balances = [_balance(fn, f) for fn, f in b]
     now = datetime.now(UTC)
     today = datetime.now().date()  # tokscale buckets days in local time
     rows = _json(q_out, "usage")
@@ -240,4 +255,5 @@ def usage() -> Usage:
         month_start=today.replace(day=1),
         today=today,
         missing=[p for p in EXPECTED if not any(lim.provider == p for lim in limits)],
+        balances=balances,
     )

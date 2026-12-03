@@ -12,7 +12,7 @@ hit each provider's REST API directly.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import httpx2 as httpx
 
@@ -33,6 +33,11 @@ class Balance:
     key_used: float | None = None  # spent on this key
     key_left: float | None = None  # cap minus spend (None = uncapped)
     key_expires: str = ""  # ISO date if the key expires
+
+    def as_json(self) -> dict:
+        """The fields plus `key_capped`: a property, so `asdict()` drops it, but it's the one an
+        agent wants ("why did that call 403?"). `ko billing` and `ko usage` both emit this."""
+        return {**asdict(self), "key_capped": self.key_capped}
 
     @property
     def key_capped(self) -> bool:
