@@ -30,7 +30,11 @@ from .cli_ai import (  # needed by main()'s bare-arg dispatcher
 
 # Re-export group-local helpers that tests import via ko.cli
 from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # noqa: F401
-from .cli_web import x_app, yt_app  # needed by main()'s bare-arg dispatcher
+from .cli_web import (  # needed by main()'s bare-arg dispatcher
+    polymarket_app,
+    x_app,
+    yt_app,
+)
 from .refs import DEFAULT_JOBS as REFS_JOBS
 
 
@@ -319,7 +323,7 @@ def _route(args: list[str]) -> list[str]:
     takes the args after the program name, returns the rewritten list. Shortcuts:
     trailing `help` == `--help` at group level only; `ko <url>` -> `fetch <url>`;
     `ko <file>` -> `doc <file>`; `ko x <name>` -> `x list <name>`; `ko tt <name>` ->
-    `tt items <name>`; `ko yt <url>` -> `yt transcript <url>`; `ko publish [dir]` -> `publish up [dir]`."""
+    `tt items <name>`; `ko yt <url>` -> `yt transcript <url>`; `ko polymarket [words]` -> `top`/`search`; `ko publish [dir]` -> `publish up [dir]`."""
     args = list(args)
     groups = {g.name for g in app.registered_groups}
     # `help` as a trailing word == --help, but only at *group* level (`ko help`, `ko exa
@@ -357,6 +361,19 @@ def _route(args: list[str]) -> list[str]:
         # `ko yt <url> [-s]` -> `ko yt transcript <url> [-s]`; subcommands pass through
         if args[1] not in {c.name for c in yt_app.registered_commands}:
             args.insert(1, "transcript")
+    elif args[0] in ("polymarket", "odds"):
+        # bare `ko polymarket` -> `top`; any keyword -> `search`, flags first or last
+        # (`ko odds --json australia`); subcommands and --help pass through
+        pm_known = {c.name for c in polymarket_app.registered_commands}
+        rest = args[1:]
+        if "--help" in rest or "-h" in rest:
+            return args
+        j = 0
+        while j < len(rest) and rest[j].startswith("-"):
+            j += 2 if rest[j] in ("-n", "--n") else 1
+        if j < len(rest) and rest[j] in pm_known:
+            return args
+        args.insert(1, "search" if j < len(rest) else "top")
     elif args[0] == "publish":
         pub_known = {c.name for c in publish_app.registered_commands}
         # `ko publish` / `ko publish ./dir` / `ko publish -n foo` -> `... up ...`,

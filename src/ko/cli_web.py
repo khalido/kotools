@@ -35,6 +35,7 @@ hf_mod = lazy("hf")
 hn_mod = lazy("hn")
 papers_mod = lazy("papers")
 pkg_mod = lazy("pkg")
+polymarket_mod = lazy("polymarket")
 tmdb_mod = lazy("tmdb")
 book_mod = lazy("book")
 x_mod = lazy("x")
@@ -57,6 +58,13 @@ hf_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(hf_app, name="hf")
+
+polymarket_app = typer.Typer(
+    help="Polymarket odds (no auth): `ko polymarket` = trading now, `ko polymarket <keywords>` = search. "
+    "Questions need keywords: 'australia election', not 'when are aus elections'.",
+)
+app.add_typer(polymarket_app, name="polymarket")
+app.add_typer(polymarket_app, name="odds", hidden=True)  # the job's name; `polymarket` carries the help
 
 hn_app = typer.Typer(
     help="Hacker News top stories + search via Algolia (no auth).",
@@ -1614,3 +1622,137 @@ def _pkg_table(pkgs: list) -> list[str]:
             str(len(p.advisories)) + (f" (yours {len(p.locked_advisories)})" if p.locked != p.latest and p.locked_advisories else ""),
         ])
     return _table(rows)
+
+
+# --- polymarket commands ---
+
+
+def _pct(p: float | None) -> str:
+    """A probability as people read odds: whole percents, one decimal under 1% and over 99%,
+    and never a bare 0% or 100% for a price that isn't exactly 0 or 1."""
+    if p is None:
+        return "–"
+    if 0 < p < 0.001:
+        return "<0.1%"
+    if 0.999 < p < 1:
+        return ">99.9%"
+    return f"{p * 100:.1f}%" if 0 < p < 0.01 or 0.99 < p < 1 else f"{p * 100:.0f}%"
+
+
+def _usd(v: float) -> str:
+    for size, unit in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if round(v / size, 1) >= 1:
+            return f"${v / size:.1f}{unit}"
+    return f"${v:.0f}"
+
+
+def _market_line(m) -> str:
+    if m.yes is not None:
+        return f"{_pct(m.yes):>5}  {m.label}"
+    odds = " · ".join(f"{o} {_pct(p)}" for o, p in m.outcomes) or "no prices"
+    return f"       {m.label}: {odds}" if m.label else f"       {odds}"
+
+
+def _echo_events(events, as_json: bool, per_event: int | None = 5) -> None:
+    """Each event: its open markets, most likely first (`per_event` of them; None = all)."""
+    if as_json:
+        _emit_json([
+            {**asdict(e), "url": e.url, "markets": [{**asdict(m), "yes": m.yes} for m in e.open_markets]}
+            for e in events
+        ])
+        return
+    for e in events:
+        typer.echo(e.title)
+        live = e.open_markets
+        shown = live if per_event is None else live[:per_event]
+        for m in shown:
+            typer.echo(f"  {_market_line(m)}")
+        facts = [f"{_usd(e.volume)} vol"]
+        if len(live) > len(shown):
+            facts.insert(0, f"+{len(live) - len(shown)} more")
+        if not live:
+            facts.insert(0, "no open markets")
+        if e.end_date:
+            facts.append(f"closes {_fmt_day(e.end_date)}")
+        typer.echo(f"  {' · '.join(facts)}")
+        typer.echo(f"  {e.url}")
+        typer.echo("")
+
+
+_PM_N = typer.Option(polymarket_mod.DEFAULT_N, "--n", "-n", min=1, help="how many events")
+_PM_JSON = typer.Option(False, "--json", help="emit JSON instead of text")
+
+
+@polymarket_app.command("top")
+def polymarket_top(n: int = _PM_N, as_json: bool = _PM_JSON) -> None:
+    """What's trading now: active events by 24-hour volume."""
+    try:
+        events = polymarket_mod.top(n=n)
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    _echo_events(events, as_json)
+
+
+@polymarket_app.command("search")
+def polymarket_search(
+    query: list[str] = typer.Argument(..., help="keywords, e.g. australia election"),
+    n: int = _PM_N,
+    as_json: bool = _PM_JSON,
+) -> None:
+    """Active markets matching keywords, with each outcome's probability."""
+    q = " ".join(query)
+    try:
+        events = polymarket_mod.search(q, n=n)
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    if not events:
+        _no_results(f"No active markets for '{q}'. Try fewer, plainer keywords, or `ko polymarket tags <word>`.", as_json)
+    _echo_events(events, as_json)
+
+
+@polymarket_app.command("tags")
+def polymarket_tags(
+    word: str = typer.Argument(..., help="one word, e.g. elect, pakistan, cricket"),
+    as_json: bool = _PM_JSON,
+) -> None:
+    """Topic tags whose name contains a word, for `topic` (some have no open markets now)."""
+    try:
+        found = polymarket_mod.tags(word)
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    if not found:
+        _no_results(f"No Polymarket tag contains '{word}'.", as_json)
+    if as_json:
+        _emit_json([asdict(t) for t in found])
+        return
+    for t in found:
+        typer.echo(f"{t.slug}\t{t.label}")
+
+
+@polymarket_app.command("topic")
+def polymarket_topic(
+    tags: list[str] = typer.Argument(..., help="one or more tags, narrowest first: pakistan elections"),
+    n: int = _PM_N,
+    as_json: bool = _PM_JSON,
+) -> None:
+    """Every active event carrying all the tags, biggest first (`tags <word>` finds tag names)."""
+    try:
+        events = polymarket_mod.topic(tags, n=n)
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    if not events:
+        _no_results(f"No active events tagged {' + '.join(tags)}. Check names with `ko polymarket tags <word>`.", as_json)
+    _echo_events(events, as_json)
+
+
+@polymarket_app.command("show")
+def polymarket_show(
+    ref: str = typer.Argument(..., help="event slug or polymarket.com URL"),
+    as_json: bool = _PM_JSON,
+) -> None:
+    """One event with every open market and its probability."""
+    try:
+        ev = polymarket_mod.event(ref)
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    _echo_events([ev], as_json, per_event=None)

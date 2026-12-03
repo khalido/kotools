@@ -34,6 +34,7 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `contacts <query>\|ls` | Google Contacts search and list (`--other` for emailed-but-unsaved; People API, read-only; no caching/LLM) |
 | `nb ls\|show\|new\|add\|rename` (`notebook`) | Gemini Notebook: list/show/create/rename notebooks and add URLs, files (≤200 MiB), or stdin (`--fetch` for walled pages); personal Gmail only |
 | `yt <url>\|info\|channel` | transcript (free, cached); `-s` Gemini watches + writes up (cached); batch `info` with transcript excerpt; `channel --since`, Shorts out unless `--shorts` (`GOOGLE_CLOUD_API_KEY`) |
+| `polymarket [keywords]\|top\|search\|tags\|topic\|show` (`odds`) | prediction-market odds, global Polymarket public API (no key); bare = trading now, words = search; `topic australia elections` = every event with all tags |
 | `hn` / `hf` / `papers` | HN · HF papers · OpenAlex literature scouting |
 | `x search\|list\|user\|lists` | X search/lists/timelines (pay-per-read) |
 | `tt ...` (`todo`) | TickTick read+write |

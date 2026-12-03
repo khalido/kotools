@@ -14,6 +14,7 @@ Cut a release with the repo's `/release` skill.
 ## [Unreleased]
 
 ### Added
+- `ko polymarket` (alias `ko odds`): prediction-market odds from Polymarket, no key. Bare shows what's trading now, keywords search (`ko polymarket australia election`), `topic australia elections` lists every open event with all those tags, `tags <word>` finds tag names, `show <url>` gives one event's markets. `--json` throughout.
 - `ko llm --schema` now accepts an inline DSL (`--schema 'name, age int, bio: summary'`, or `'[title, speaker]'` to return a JSON array) or inline JSON object in addition to a `.json` file.
 - Fuzzy `-m` model names (e.g. `-m glm`, `-m 'glm flash'`, `-m kimi`) and `[llm.aliases]` in `config.toml`: resolves to the newest matching Vercel AI Gateway language model and prints `[model: query → id]` on stderr. Bare `ko models <name>...` now routes to `ko models info <name>...`.
 - `ko llm -f` tags each text input with `<input source="...">` (preserving filenames/URLs across multi-file prompts), reads common code/text files directly without liteparse, and walks local directories (`-f src/ko/` → `<file path="...">` blocks, skipping dotfiles/binaries).
