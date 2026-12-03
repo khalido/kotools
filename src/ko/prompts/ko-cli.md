@@ -38,6 +38,10 @@ DOIs, arxiv ids, or W-ids), `ko arxiv search|fetch`, `ko hf top|search|get` (HF 
 **News + social** — `ko hn top|search|item` (Hacker News), `ko x search|list|user` (X — **costs
 real money per read**, mind `--n`).
 
+**Odds** — `ko polymarket` / `ko odds` (Polymarket, free): bare = trading now, `ko polymarket
+australia election` = keyword search (not questions), `tags <word>` then `topic australia elections`
+= every open event with all the tags, `show <url>` = one event.
+
 **Google** — `ko gmail` (threads, attachments, drafts; replies go to a thread; **sending is off
 by default**), `ko cal` (agenda merged across accounts, quick-add), `ko gsheets` (read + write), `ko gdocs` (Markdown ↔
 Docs), `ko drive` (mirror/push folders), `ko contacts` (search/list contacts, `--other` for emailed-but-unsaved), `ko nb` (Gemini Notebook: `ls`, `show`, `new`, `add`, `rename`; personal Gmail only). Accounts are short tags: `ko google accounts` lists them, `-a <tag>` picks one.

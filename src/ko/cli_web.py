@@ -60,8 +60,12 @@ hf_app = typer.Typer(
 app.add_typer(hf_app, name="hf")
 
 polymarket_app = typer.Typer(
-    help="Polymarket odds (no auth): `ko polymarket` = trading now, `ko polymarket <keywords>` = search. "
-    "Questions need keywords: 'australia election', not 'when are aus elections'.",
+    help="Prediction-market odds from Polymarket (no key).\n\n"
+    "ko polymarket — what's trading now\n\n"
+    "ko polymarket australia election — search: keywords, not questions\n\n"
+    "ko polymarket tags elect — find tag names (site sections like politics, sports, crypto are tags)\n\n"
+    "ko polymarket topic australia elections — every open event with all the tags, narrowest first\n\n"
+    "ko polymarket show <url> — one event, every market",
 )
 app.add_typer(polymarket_app, name="polymarket")
 app.add_typer(polymarket_app, name="odds", hidden=True)  # the job's name; `polymarket` carries the help
@@ -1715,7 +1719,7 @@ def polymarket_tags(
     word: str = typer.Argument(..., help="one word, e.g. elect, pakistan, cricket"),
     as_json: bool = _PM_JSON,
 ) -> None:
-    """Topic tags whose name contains a word, for `topic` (some have no open markets now)."""
+    """Tag names containing a word, to pass to `topic` (some have no open markets now)."""
     try:
         found = polymarket_mod.tags(word)
     except Exception as e:
@@ -1735,7 +1739,7 @@ def polymarket_topic(
     n: int = _PM_N,
     as_json: bool = _PM_JSON,
 ) -> None:
-    """Every active event carrying all the tags, biggest first (`tags <word>` finds tag names)."""
+    """Every open event carrying all the tags, biggest first: `topic australia elections`."""
     try:
         events = polymarket_mod.topic(tags, n=n)
     except Exception as e:

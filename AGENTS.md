@@ -24,7 +24,7 @@ Run `ko doctor`. It reports, per tool, which keys and binaries it needs and whet
 
 ## What costs money
 
-Paid per call: `ko llm`, `ko sum`, `ko decide`, `ko ai`, `ko agent`, `ko brief`, `ko yt -s` (cached per video), `ko exa`, `ko x`. `ko doc` (and `ko fetch` or `ko llm -f` of a PDF) pays only for pages with no text layer: a gateway model OCRs them at about $0.001 a page. Over 50 such pages or $0.25 it stops before spending and names the cost: `ko doc` exits 2, `--yes` to spend it, `-e vision` for free Apple OCR. `ko fetch`, `ko llm -f` and agent tools return the text layers with a first line saying what wasn't read; if there's no text at all, they fail with that message, and an agent tool returns it as a note. Every LLM call prints its cost to stderr, e.g. `[deepseek/deepseek-v4.1-flash-1017 · 93→5 tok · <$0.0001]`. `ko flight` is free but quota-bound (OAG, 1,000 calls a month; answers are cached 5 minutes, so poll no more than every 15). Everything else is free: arxiv, HN, HF, papers, fetch, pkg, tv, YouTube transcripts and the Google commands. A typo'd subcommand never falls through to an LLM.
+Paid per call: `ko llm`, `ko sum`, `ko decide`, `ko ai`, `ko agent`, `ko brief`, `ko yt -s` (cached per video), `ko exa`, `ko x`. `ko doc` (and `ko fetch` or `ko llm -f` of a PDF) pays only for pages with no text layer: a gateway model OCRs them at about $0.001 a page. Over 50 such pages or $0.25 it stops before spending and names the cost: `ko doc` exits 2, `--yes` to spend it, `-e vision` for free Apple OCR. `ko fetch`, `ko llm -f` and agent tools return the text layers with a first line saying what wasn't read; if there's no text at all, they fail with that message, and an agent tool returns it as a note. Every LLM call prints its cost to stderr, e.g. `[deepseek/deepseek-v4.1-flash-1017 · 93→5 tok · <$0.0001]`. `ko flight` is free but quota-bound (OAG, 1,000 calls a month; answers are cached 5 minutes, so poll no more than every 15). Everything else is free: arxiv, HN, HF, papers, Polymarket, fetch, pkg, tv, YouTube transcripts and the Google commands. A typo'd subcommand never falls through to an LLM.
 
 ## Diagnosing a failure
 
@@ -53,6 +53,7 @@ List commands take `-n` or `--n` to bound output (default around 10); both spell
 - `ko contacts <query>` → `ko contacts search <query>`. Anything after `contacts` (skipping `-a`/`--account`) that isn't `ls` or `search` is a search query.
 - `ko notebook ...` ≡ `ko nb ...` (Gemini Notebook).
 - `ko models <name>...` → `ko models info <name>...` (bare `ko models` lists all models).
+- `ko polymarket` (alias `ko odds`) → `ko polymarket top`; `ko polymarket <keywords>` → `ko polymarket search <keywords>`. Anything that isn't `top`, `search`, `tags`, `topic` or `show` is a keyword.
 - `-h` is a synonym for `--help` everywhere.
 - `ko md-to-pdf` ≡ `ko pdf` (markdown in, PDF out; `ko doc` goes the other way).
 - `ko websearch` ≡ `ko exa search` and `ko webfetch` ≡ `ko fetch`: the `WebSearch`/`WebFetch` names you already know. Same flags, same output; the `exa` group still holds `get` and the search guide (`ko prompt exa`).
