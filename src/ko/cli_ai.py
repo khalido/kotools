@@ -1718,12 +1718,16 @@ def _money(v: float) -> str:
     return f"${v:,.0f}" if v >= 10 else f"${v:,.2f}"
 
 
+def _tally_cells(t) -> list[str]:
+    return [_big(t.calls), _big(t.tokens), _money(t.cost)]
+
+
 @app.command("usage")
 def usage(
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
     """Coding-agent subscriptions: limits used and where they're heading (all devices), plus this
-    Mac's agent tokens this month at API prices. Runs tokscale via bunx."""
+    Mac's agent calls, tokens and API-price cost: today, this month, the last week. Runs tokscale."""
     try:
         u = usage_mod.usage()
     except Exception as e:
@@ -1745,8 +1749,9 @@ def usage(
                 for lim in u.limits
             ],
             "local": {
-                "month_start": iso(u.month_start), "today": iso(u.today), "days": u.days,
+                "month_start": iso(u.month_start), "today": iso(u.today), "month_days": u.days,
                 "agents": [asdict(a) for a in u.agents],
+                "days": [{"date": iso(d), **asdict(t)} for d, t in u.days_back],
                 "total": u.month_total, "per_day": u.per_day, "month_pace": u.month_pace,
             },
             "missing": u.missing,
@@ -1776,13 +1781,24 @@ def usage(
         names = dict.fromkeys(f"{lim.provider} {lim.name.split(' · ')[0]}" for lim in idle)
         typer.echo("  unused: " + ", ".join(names))
     typer.echo("")
-    typer.echo(f"This Mac, {u.today:%B} so far ({u.days} days), at API prices")
-    rows = [["", "today", "month"]]
-    rows += [[a.name, _money(a.today), _money(a.month)] for a in u.agents]
-    rows.append(["total", _money(sum(a.today for a in u.agents)), _money(u.month_total)])
+    typer.echo(f"This Mac, at API prices ({u.today:%B}: {u.days} days so far)")
+    rows = [["", "today", "", "", "", f"{u.today:%B}", "", ""], ["", "calls", "tokens", "cost", "", "calls", "tokens", "cost"]]
+    today, month = usage_mod.Tally(), usage_mod.Tally()
+    for a in u.agents:
+        rows.append([a.name, *_tally_cells(a.today), "", *_tally_cells(a.month)])
+        for total, part in ((today, a.today), (month, a.month)):
+            total.calls, total.tokens, total.cost = total.calls + part.calls, total.tokens + part.tokens, total.cost + part.cost
+    rows.append(["total", *_tally_cells(today), "", *_tally_cells(month)])
     for line in _table(rows):
         typer.echo(f"  {line}")
     typer.echo(f"  {_money(u.per_day)}/day, on pace for {_money(u.month_pace)} in {u.today:%B}")
+    typer.echo("")
+    typer.echo("Last 7 days, every agent")
+    top = max((t.cost for _, t in u.days_back), default=0) or 1
+    rows = [[f"{d:%a %-d}", _money(t.cost), "█" * round(20 * t.cost / top) or "·", f"{_big(t.calls)} calls", f"{_big(t.tokens)} tokens"]
+            for d, t in u.days_back]
+    for line in _table(rows):
+        typer.echo(f"  {line}")
 
 
 @mcp_app.command("auth-info")

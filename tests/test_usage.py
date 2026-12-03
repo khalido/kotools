@@ -35,7 +35,9 @@ def _quota(now: datetime) -> list[dict]:
 
 
 def _day(d: date, *clients):
-    return {"date": d.isoformat(), "clients": [{"client": c, "cost": v} for c, v in clients]}
+    return {"date": d.isoformat(), "clients": [
+        {"client": c, "cost": v, "messages": 10, "tokens": {"input": 1, "cacheRead": 999, "reasoning": 0}} for c, v in clients
+    ]}
 
 
 def _graph(first: date, today: date):
@@ -56,11 +58,17 @@ def test_pace_carries_the_rate_so_far_to_the_reset():
     assert copilot.window is None and copilot.at_reset is None  # unknown window: no guess
 
 
-def test_month_costs_by_agent_with_todays_share():
-    agents = um._agents(_graph(date(2026, 12, 1), date(2026, 12, 3)), date(2026, 12, 3))
-    assert [(a.name, a.today, a.month) for a in agents] == [
-        ("Claude Code", 50.0, 150.0), ("Antigravity app", 0.0, 20.0), ("Antigravity CLI", 5.0, 5.0),
-    ]  # opencode spent nothing this month: no row
+def test_month_by_agent_with_todays_share_and_a_week_by_day():
+    graph = _graph(date(2026, 12, 1), date(2026, 12, 3))
+    graph["contributions"].insert(0, _day(date(2026, 11, 30), ("claude", 7.0)))  # last month: trend only
+    agents, days = um._tally(graph, date(2026, 12, 3))
+    assert [(a.name, a.today.cost, a.month.cost) for a in agents] == [
+        ("Claude Code", 50.0, 150.0), ("Antigravity app", 0.0, 20.0), ("Antigravity CLI", 5.0, 5.0), ("OpenCode", 0.0, 0.0),
+    ]  # opencode cost nothing but made calls: it stays
+    assert agents[0].month.calls == 20 and agents[0].month.tokens == 2000
+    assert [d.day for d, _ in days] == [27, 28, 29, 30, 1, 2, 3]  # seven days, empty ones too
+    assert [t.cost for _, t in days][-4:] == [7.0, 120.0, 0.0, 55.0]
+    assert um._since(date(2026, 12, 3)) == date(2026, 11, 27) and um._since(date(2026, 12, 20)) == date(2026, 12, 1)
 
 
 def test_a_cached_reading_paces_from_when_it_was_taken():
@@ -85,6 +93,7 @@ def test_cli_text(monkeypatch):
     assert "Claude · Max 20x · Weekly" in r.stdout and "runs out" in r.stdout
     assert "unused: Antigravity Claude and GPT models" in r.stdout
     assert "Claude Code" in r.stdout and "$175" in r.stdout  # month total
+    assert "Last 7 days" in r.stdout and "50 calls" in r.stdout  # today: five agents x 10
     assert r.stderr == ""
 
 
@@ -99,6 +108,8 @@ def test_cli_json(monkeypatch):
     r = CliRunner().invoke(app, ["usage", "--json"])
     d = json.loads(r.stdout)
     assert d["local"]["total"] == 175.0 and d["local"]["agents"][0]["name"] == "Claude Code"
+    assert d["local"]["agents"][0]["month"] == {"calls": 20, "tokens": 2000, "cost": 150.0}
+    assert len(d["local"]["days"]) == 7 and d["local"]["days"][-1]["cost"] == 175.0
     assert d["limits"][0]["window_hours"] == 168 and d["limits"][3]["resets_at"] is None
 
 

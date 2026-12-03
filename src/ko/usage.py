@@ -6,7 +6,8 @@ LiteLLM, and asks each vendor for its real quota. ko only shapes two of its JSON
 
 - `tokscale usage --json`: each vendor's own limit meters (Claude, Antigravity, Copilot…). These
   count every device and surface. It reads the vendors' saved logins (Keychain, `agy`'s token).
-- `tokscale graph --month`: this Mac's local logs, per day and agent, costed at API list prices.
+- `tokscale graph --since`: this Mac's local logs, per day and agent: calls, tokens, cost at API
+  list prices. One call covers this month and the last week's trend.
   Sessions on other machines, claude.ai and cloud sessions aren't in it.
 
 Pace is linear: used so far over the time elapsed in the window, carried to the reset.
@@ -82,18 +83,37 @@ class Limit:
         return start + (self.now - start) * (100 / self.used)
 
 
+_TOKEN_KINDS = ("input", "output", "cacheRead", "cacheWrite", "reasoning")  # sums to tokscale's day total
+TREND_DAYS = 7
+
+
+@dataclass
+class Tally:
+    """Model calls, tokens (mostly cache reads: each call re-reads its context) and API-price cost."""
+
+    calls: int = 0
+    tokens: int = 0
+    cost: float = 0.0
+
+    def add(self, c: dict) -> None:
+        self.calls += int(c.get("messages") or 0)
+        self.tokens += sum(int((c.get("tokens") or {}).get(k) or 0) for k in _TOKEN_KINDS)
+        self.cost += float(c.get("cost") or 0)
+
+
 @dataclass
 class AgentCost:
     client: str  # tokscale's id
     name: str
-    today: float
-    month: float
+    today: Tally = field(default_factory=Tally)
+    month: Tally = field(default_factory=Tally)
 
 
 @dataclass
 class Usage:
     limits: list[Limit]
     agents: list[AgentCost]
+    days_back: list[tuple[date, Tally]]  # the last TREND_DAYS days, oldest first, every agent
     month_start: date
     today: date
     missing: list[str]  # EXPECTED providers with no meters: tokscale couldn't read their login
@@ -108,7 +128,7 @@ class Usage:
 
     @property
     def month_total(self) -> float:
-        return sum(a.month for a in self.agents)
+        return sum(a.month.cost for a in self.agents)
 
     @property
     def per_day(self) -> float:
@@ -169,25 +189,36 @@ def _limits(rows: list[dict], now: datetime) -> list[Limit]:
     return out
 
 
-def _agents(graph: dict, today: date) -> list[AgentCost]:
-    costs: dict[str, AgentCost] = {}
+def _since(today: date) -> date:
+    """One graph call covers the month and the trend: whichever starts earlier."""
+    return min(today.replace(day=1), today - timedelta(days=TREND_DAYS - 1))
+
+
+def _tally(graph: dict, today: date) -> tuple[list[AgentCost], list[tuple[date, Tally]]]:
+    """Per agent, today and this month; per day, the last TREND_DAYS (a day with no use is zero)."""
+    month_start = today.replace(day=1)
+    trend = {today - timedelta(days=i): Tally() for i in range(TREND_DAYS)}
+    agents: dict[str, AgentCost] = {}
     for day in graph.get("contributions") or []:
         d = date.fromisoformat(day["date"])
         for c in day.get("clients") or []:
             cid = c.get("client") or "?"
-            a = costs.setdefault(cid, AgentCost(cid, CLIENT_NAMES.get(cid, cid), 0.0, 0.0))
-            cost = float(c.get("cost") or 0)
-            a.month += cost
-            if d == today:
-                a.today += cost
-    return sorted((a for a in costs.values() if a.month), key=lambda a: -a.month)
+            if d in trend:
+                trend[d].add(c)
+            if d >= month_start:
+                a = agents.setdefault(cid, AgentCost(cid, CLIENT_NAMES.get(cid, cid)))
+                a.month.add(c)
+                if d == today:
+                    a.today.add(c)
+    rows = sorted((a for a in agents.values() if a.month.cost or a.month.calls), key=lambda a: -a.month.cost)
+    return rows, sorted(trend.items())
 
 
 def usage() -> Usage:
     """Limits and this month's local cost; the two tokscale calls run side by side."""
     with ThreadPoolExecutor(2) as pool:
         q = pool.submit(_tokscale, "usage", "--json")
-        g = pool.submit(_tokscale, "graph", "--month", "--no-spinner")
+        g = pool.submit(_tokscale, "graph", "--since", _since(datetime.now().date()).isoformat(), "--no-spinner")
         q_out, g_out = q.result(), g.result()
     now = datetime.now(UTC)
     today = datetime.now().date()  # tokscale buckets days in local time
@@ -196,9 +227,11 @@ def usage() -> Usage:
     if not isinstance(rows, list) or not isinstance(graph, dict):
         raise RuntimeError("tokscale's JSON changed shape: usage wants a list, graph an object")  # noqa: TRY004 — upstream data, not our bug
     limits = _limits(rows, now)
+    agents, days_back = _tally(graph, today)
     return Usage(
         limits=limits,
-        agents=_agents(graph, today),
+        agents=agents,
+        days_back=days_back,
         month_start=today.replace(day=1),
         today=today,
         missing=[p for p in EXPECTED if not any(lim.provider == p for lim in limits)],
