@@ -58,6 +58,9 @@ class Limit:
     # when the vendor reported `used`: now, or an older cached reading (tokscale's `freshness`)
     now: datetime = field(repr=False, default_factory=lambda: datetime.now(UTC))
     cached: bool = False
+    # Copilot sends a plan without an allowance (Premium reqs on Individual) as 100% used, and
+    # tokscale leaves its "x/y left" label empty: that reads as "not in your plan", not used up.
+    no_allowance: bool = False
 
     @property
     def elapsed(self) -> float | None:
@@ -185,6 +188,8 @@ def _limits(rows: list[dict], now: datetime) -> list[Limit]:
                 window=window,
                 now=seen,
                 cached=bool(fresh.get("stale")),
+                no_allowance=provider == "Copilot" and float(m.get("used_percent") or 0) >= 100
+                and not m.get("remaining_label"),
             ))
     return out
 

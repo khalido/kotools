@@ -1744,7 +1744,7 @@ def usage(
                     "provider": lim.provider, "plan": lim.plan, "name": lim.name, "used": lim.used,
                     "resets_at": iso(lim.resets_at),
                     "window_hours": lim.window.total_seconds() / 3600 if lim.window else None,
-                    "cached": lim.cached, "as_of": iso(lim.now), "elapsed": lim.elapsed, "at_reset": lim.at_reset, "runs_out": iso(lim.runs_out),
+                    "cached": lim.cached, "no_allowance": lim.no_allowance, "as_of": iso(lim.now), "elapsed": lim.elapsed, "at_reset": lim.at_reset, "runs_out": iso(lim.runs_out),
                 }
                 for lim in u.limits
             ],
@@ -1757,8 +1757,9 @@ def usage(
             "missing": u.missing,
         })
         return
-    started = [lim for lim in u.limits if lim.used]
+    started = [lim for lim in u.limits if lim.used and not lim.no_allowance]
     idle = [lim for lim in u.limits if not lim.used]
+    none = [lim for lim in u.limits if lim.no_allowance]
     typer.echo("Limits, every device")
     rows = [["", "used", "resets", "at this pace"]]
     if not started:
@@ -1780,6 +1781,8 @@ def usage(
     if idle:
         names = dict.fromkeys(f"{lim.provider} {lim.name.split(' · ')[0]}" for lim in idle)
         typer.echo("  unused: " + ", ".join(names))
+    if none:
+        typer.echo("  not in plan: " + ", ".join(f"{lim.provider} {lim.name}" for lim in none))
     typer.echo("")
     typer.echo(f"This Mac, at API prices ({u.today:%B}: {u.days} days so far)")
     rows = [["", "today", "", "", "", f"{u.today:%B}", "", ""], ["", "calls", "tokens", "cost", "", "calls", "tokens", "cost"]]

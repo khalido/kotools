@@ -29,7 +29,8 @@ def _quota(now: datetime) -> list[dict]:
             {"label": "weekly", "used_percent": 0.0, "resets_at": "1970-01-01T00:00:00Z"},
         ]},
         {"provider": "Copilot", "plan": "Individual", "metrics": [
-            {"label": "Premium reqs", "used_percent": 100.0, "resets_at": "2027-01-01"},
+            {"label": "Premium reqs", "used_percent": 100.0, "remaining_label": None, "resets_at": "2027-01-01"},
+            {"label": "Chat", "used_percent": 100.0, "remaining_label": "0/200 left", "resets_at": "2027-01-01"},
         ]},
     ]
 
@@ -48,7 +49,8 @@ def _graph(first: date, today: date):
 
 
 def test_pace_carries_the_rate_so_far_to_the_reset():
-    weekly, session, five_h, unused, copilot = um._limits(_quota(NOW), NOW)
+    weekly, session, five_h, unused, copilot, chat = um._limits(_quota(NOW), NOW)
+    assert copilot.no_allowance and not chat.no_allowance  # no allowance vs genuinely used up
     assert round(session.at_reset) == 133 and session.runs_out == NOW - timedelta(hours=3) + timedelta(hours=3.75)
     assert round(weekly.elapsed, 3) == round(1 / 7, 3)
     assert round(weekly.at_reset) == 210
@@ -95,6 +97,8 @@ def test_cli_text(monkeypatch):
     assert "Claude Code" in r.stdout and "$175" in r.stdout  # month total
     assert "Last 7 days" in r.stdout and "50 calls" in r.stdout  # today: five agents x 10
     assert r.stderr == ""
+    assert "not in plan: Copilot Premium reqs" in r.stdout
+    assert "Copilot · Individual · Chat" in r.stdout and "Premium reqs  " not in r.stdout
 
 
 def test_a_vendor_tokscale_could_not_read_is_named(monkeypatch):
