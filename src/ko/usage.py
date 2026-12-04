@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -300,7 +301,15 @@ def _why(providers: list[str]) -> dict[str, str]:
     return {pr: out.get(pr, none) for pr in providers}
 
 
-def _quota(now: datetime) -> tuple[list[dict], dict[str, str]]:
+def _retry_at(why: dict[str, str], now: datetime) -> dict[str, str]:
+    """tokscale's "retry in 3594s" as a clock time, so a cached reason doesn't go stale."""
+    def at(m: re.Match) -> str:
+        return f"retry after {(now + timedelta(seconds=int(m[1]))).astimezone():%H:%M}"
+
+    return {p: re.sub(r"retry in (\d+)s", at, w) for p, w in why.items()}
+
+
+def _quota(now: datetime, refresh: bool = False) -> tuple[list[dict], dict[str, str]]:
     """tokscale's vendor limits, asked at most once per QUOTA_TTL (cached in ko's cache dir). Every
     row is stamped with when it was read; a vendor the new reading drops keeps its last rows, marked
     stale, for QUOTA_KEEP. Returns the rows and tokscale's reason for each vendor it dropped."""
@@ -312,7 +321,7 @@ def _quota(now: datetime) -> tuple[list[dict], dict[str, str]]:
     if not isinstance(cached, dict) or not isinstance(cached.get("rows"), list):
         cached = {}  # hand-edited or old shape: start over
     t = int(now.timestamp())
-    if cached and 0 <= t - cached.get("at", 0) < QUOTA_TTL.total_seconds():
+    if cached and not refresh and 0 <= t - cached.get("at", 0) < QUOTA_TTL.total_seconds():
         return cached["rows"], cached.get("why") or {}
     rows = _json(_tokscale("usage", "--json"), "usage")
     if not isinstance(rows, list):
@@ -320,7 +329,7 @@ def _quota(now: datetime) -> tuple[list[dict], dict[str, str]]:
     for r in rows:
         r["freshness"] = r.get("freshness") or {"fetched_at": t, "stale": False}
     dropped = [p for p in EXPECTED if not any(r.get("provider") == p for r in rows)]
-    why = _why(dropped)
+    why = _retry_at(_why(dropped), now)
     for r in cached.get("rows") or []:
         at = (r.get("freshness") or {}).get("fetched_at") or 0
         if r.get("provider") in dropped and t - at < QUOTA_KEEP.total_seconds():
@@ -364,11 +373,12 @@ def _balance(fn, future) -> billing.Balance:
         return billing.Balance(fn.__name__, error=f"{type(e).__name__}: {e}")
 
 
-def usage() -> Usage:
-    """Limits, this month's local cost and the credit balances; every call runs side by side."""
+def usage(refresh: bool = False) -> Usage:
+    """Limits, this month's local cost and the credit balances; every call runs side by side.
+    `refresh` asks the vendors even inside QUOTA_TTL."""
     today = datetime.now().date()  # once: a run that crosses midnight keeps one "today"; tokscale buckets days in local time
     with ThreadPoolExecutor(2 + len(billing.PROVIDERS)) as pool:
-        q = pool.submit(_quota, datetime.now(UTC))
+        q = pool.submit(_quota, datetime.now(UTC), refresh)
         g = pool.submit(_tokscale, "graph", "--since", _since(today).isoformat(), "--no-spinner")
         b = [(fn, pool.submit(fn)) for fn in billing.PROVIDERS]
         (rows, why), g_out = q.result(), g.result()

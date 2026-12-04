@@ -1723,12 +1723,13 @@ def _tally_cells(t) -> list[str]:
 @app.command("usage")
 def usage(
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
+    refresh: bool = typer.Option(False, "--refresh", help="ask the vendors now, not the 15-minute cache"),
 ) -> None:
     """Coding-agent subscriptions: limits used and where they're heading (all devices), plus this
     Mac's agent calls, tokens and API-price cost: today, this month, the last week; then what's
     left on the pay-as-you-go balances (AI Gateway, OpenRouter). Runs tokscale."""
     try:
-        u = usage_mod.usage()
+        u = usage_mod.usage(refresh=refresh)
     except Exception as e:
         _die_from(e, as_json=as_json)
     for head, why_by in (("no {} limits", u.missing_why), ("{} limits are the last reading", u.kept_why)):

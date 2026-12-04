@@ -112,12 +112,16 @@ def test_limits_are_asked_at_most_every_15_minutes_and_a_dropped_vendor_keeps_it
     assert rows[0]["freshness"] == {"fetched_at": int(NOW.timestamp()), "stale": False} and why == {}
     um._quota(NOW + timedelta(minutes=14))
     assert len(calls) == 1  # cached
+    um._quota(NOW + timedelta(minutes=14), refresh=True)
+    assert len(calls) == 2  # --refresh asks anyway
     quota = [q for q in _quota(NOW) if q["provider"] != "Claude"]  # Anthropic says 429
-    rows, why = um._quota(NOW + timedelta(minutes=16))
-    assert len(calls) == 2 and why == {"Claude": "rate-limited; retry in 3594s"}
+    rows, why = um._quota(NOW + timedelta(minutes=30))
+    retry = (NOW + timedelta(minutes=30, seconds=3594)).astimezone()
+    assert len(calls) == 3 and why == {"Claude": f"rate-limited; retry after {retry:%H:%M}"}  # a time: no going stale
     claude = [r for r in rows if r["provider"] == "Claude"]
-    assert claude and claude[0]["freshness"] == {"fetched_at": int(NOW.timestamp()), "stale": True}
-    assert all(lim.cached for lim in um._limits(claude, NOW + timedelta(minutes=16)))
+    kept_at = int((NOW + timedelta(minutes=14)).timestamp())  # the --refresh reading, the last that had Claude
+    assert claude and claude[0]["freshness"] == {"fetched_at": kept_at, "stale": True}
+    assert all(lim.cached for lim in um._limits(claude, NOW + timedelta(minutes=30)))
     rows, _ = um._quota(NOW + timedelta(hours=25))
     assert not any(r["provider"] == "Claude" for r in rows)  # past QUOTA_KEEP: gone
 
@@ -191,7 +195,7 @@ def test_cli_text(monkeypatch):
 def test_a_vendor_tokscale_could_not_read_is_named(monkeypatch):
     _fake(monkeypatch, quota=[q for q in _quota(datetime.now(UTC)) if q["provider"] != "Claude"])
     r = CliRunner().invoke(app, ["usage"])
-    assert r.exit_code == 0 and "no Claude limits: rate-limited; retry in 3594s" in r.stderr and "Antigravity" not in r.stderr
+    assert r.exit_code == 0 and "no Claude limits: rate-limited; retry after " in r.stderr and "Antigravity" not in r.stderr
 
 
 def test_cli_json(monkeypatch):
