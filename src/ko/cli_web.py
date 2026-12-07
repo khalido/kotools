@@ -46,14 +46,15 @@ yt_mod = lazy("yt")
 # --- sub-apps ---
 
 arxiv_app = _NetTyper(
-    help="arXiv preprint search + paper → markdown (no auth). "
+    help="arXiv preprint search, metadata (`info`), and paper → markdown (`fetch`) (no auth). "
+    "Bare `ko arxiv <id|url>` = `info`. "
     "See also: `ko hf` (trending AI papers + models), `ko papers` (cross-publisher + citations).",
     no_args_is_help=True,
 )
 app.add_typer(
     arxiv_app,
     name="arxiv",
-    short_help="arXiv preprint search + paper → markdown.",
+    short_help="arXiv preprint search, metadata, and paper → markdown.",
     rich_help_panel=PANEL_WEB,
 )
 
@@ -170,49 +171,98 @@ app.add_typer(
 
 @arxiv_app.command("search")
 def arxiv_search(
-    query: list[str] = typer.Argument(..., help="arxiv search query (words joined with spaces)"),
+    query: list[str] | None = typer.Argument(
+        None, help="arxiv search query (words joined with spaces; optional when --cat is set)"
+    ),
+    cat: list[str] | None = typer.Option(
+        None, "--cat", "-c", help="arXiv category filter (e.g. cs.LG, physics.ao-ph); repeatable"
+    ),
     recent: bool = typer.Option(
         False,
         "--recent",
         "-r",
-        help="sort newest-first instead of by relevance (for browsing an area's latest; "
-        "pair with a category query like 'cat:cs.LG'). Applies an 18-month window.",
+        help="sort newest-first instead of by relevance (pair with --cat like 'cs.LG'). Applies an 18-month window.",
     ),
     since: int = typer.Option(
         None,
         "--since",
         "-s",
-        help="restrict to the last N months (hard filter in relevance mode)",
+        help="restrict to the last N months (server-side submittedDate filter)",
     ),
     n: int = typer.Option(20, "--n", "-n", min=1, help="max results to return"),
     long: bool = typer.Option(False, "--long", "-l", help="include abstract summary"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
-    """Search arxiv, relevance-ranked (use --recent for newest-first).
-    Note: arxiv's API is a bit slow (~2-5s). For cross-publisher relevance, `ko papers search`."""
-    q = " ".join(query).strip()
-    if not q:
-        _die("query cannot be empty", as_json=as_json, code="usage")
-    results = arxiv_mod.search(q, max_results=n, recent=recent, since_months=since)
+    """Search arxiv, relevance-ranked (use --recent for newest-first, --cat to filter categories).
+    For cross-publisher journal search + citations, `ko papers search`."""
+    q = " ".join(query or []).strip()
+    if not q and not cat:
+        _die("give a search query or --cat category", as_json=as_json, code="usage")
+    results = arxiv_mod.search(q, max_results=n, recent=recent, since_months=since, categories=cat)
     if not results:
-        _no_results(f"No results for '{q}'.", as_json)
+        what = f" for '{q}'" if q else ""
+        if cat:
+            what += f" in {', '.join(cat)}"
+        _no_results(f"No results{what}.", as_json)
     if as_json:
         _emit_json(results)
         return
     for r in results:
         date = r.published.strftime("%Y-%m-%d")
+        tag = f"  [{r.primary_category}]" if r.primary_category else ""
         authors = ", ".join(r.authors[:3]) + (" et al." if len(r.authors) > 3 else "")
-        typer.echo(f"{r.short_id}  {date}  {r.title}")
-        typer.echo(f"  {authors}")
+        typer.echo(f"{r.short_id}  {date}{tag}  {r.title}")
+        meta = " · ".join(x for x in (authors, r.journal_ref or r.comment) if x)
+        if meta:
+            typer.echo(f"  {meta}")
         if long:
             typer.echo(f"  {r.summary[:400]}{'…' if len(r.summary) > 400 else ''}")
         typer.echo("")
 
 
+@arxiv_app.command("info")
+def arxiv_info(
+    ref: str = typer.Argument(..., help="arXiv id, `arxiv:...`, or arXiv/HF URL"),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON object"),
+) -> None:
+    """Metadata and abstract for one arXiv paper (shortcut: `ko arxiv <id|url>`)."""
+    try:
+        pid = arxiv_mod.paper_id(ref)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    r = arxiv_mod.info(pid)
+    if as_json:
+        _emit_json(r)
+        return
+    date = r.published.strftime("%Y-%m-%d")
+    cats = ", ".join(r.categories) if r.categories else r.primary_category
+    typer.echo(f"{r.title}  ({r.short_id}, {date})")
+    if r.authors:
+        authors = ", ".join(r.authors[:8]) + (" et al." if len(r.authors) > 8 else "")
+        typer.echo(authors)
+    bits = [b for b in (cats, r.journal_ref, r.comment) if b]
+    if bits:
+        typer.echo(" · ".join(bits))
+    typer.echo(r.abs_url)
+    if r.doi:
+        typer.echo(f"doi: {r.doi}")
+    if r.summary:
+        typer.echo(f"\n{r.summary}")
+
+
 @arxiv_app.command("fetch")
 def arxiv_fetch(
     arxiv_id: str = typer.Argument(
-        ..., help="arxiv id, e.g. 2604.02460 or 2604.02460v1"
+        ..., help="arxiv id or URL, e.g. 2604.02460, 2604.02460v1, or https://arxiv.org/abs/..."
+    ),
+    sections: list[str] | None = typer.Option(
+        None,
+        "--sections",
+        "-s",
+        help="only include named sections (comma-separated or repeatable, e.g. 'Abstract,Method,Results')",
+    ),
+    tree: bool = typer.Option(
+        False, "--tree", help="prepend the paper's section outline tree (HTML render only)"
     ),
     out: Path = typer.Option(
         None,
@@ -221,8 +271,16 @@ def arxiv_fetch(
         help="write markdown to this path; prints to stdout if omitted",
     ),
 ) -> None:
-    """Fetch a paper as markdown (via arxiv2md)."""
-    _write_doc(arxiv_mod.fetch(arxiv_id), out)
+    """Fetch a paper as markdown (in-process arxiv2md HTML→ar5iv, then HF .md, then PDF fallback)."""
+    try:
+        pid = arxiv_mod.paper_id(arxiv_id)
+    except ValueError as e:
+        _die(str(e), code="usage")
+    sec_list = [part.strip() for raw in (sections or []) for part in raw.split(",") if part.strip()]
+    content = arxiv_mod.fetch(pid, sections=sec_list or None, include_tree=tree)
+    if arxiv_mod.last_source and arxiv_mod.last_source != "arxiv-html":
+        typer.echo(f"[fallback: {arxiv_mod.last_source}]", err=True)
+    _write_doc(content, out)
 
 
 # --- exa helpers ---
@@ -571,9 +629,25 @@ def hf_models(
 # --- papers helpers ---
 
 
-def _echo_works(works: list[papers_mod.Work], as_json: bool) -> None:
+def _echo_works(works: list[papers_mod.Work], as_json: bool, long: bool = False) -> None:
     if as_json:
         _emit_json(works)
+        return
+    if long:
+        for w in works:
+            ref = w.doi or w.openalex_id or "—"
+            authors = ", ".join(w.authors[:3]) + (" et al." if len(w.authors) > 3 else "")
+            meta = " · ".join(
+                b for b in (str(w.year or "—"), f"{w.cited_by_count} cites", w.oa_status or "—", w.journal) if b
+            )
+            typer.echo(f"{w.title}")
+            typer.echo(f"  {meta}  [{ref}]")
+            if authors:
+                typer.echo(f"  {authors}")
+            if w.abstract:
+                excerpt = w.abstract[:360] + ("…" if len(w.abstract) > 360 else "")
+                typer.echo(f"  {excerpt}")
+            typer.echo("")
         return
     for w in works:
         typer.echo(
@@ -606,17 +680,35 @@ def _echo_work_card(w: papers_mod.Work) -> None:
 def papers_search(
     query: list[str] = typer.Argument(..., help="search query (title, abstract, full-text; words joined)"),
     n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
+    since: int | None = typer.Option(None, "--since", "-s", help="only papers published from this year on (e.g. 2022)"),
+    until: int | None = typer.Option(None, "--until", help="only papers published up to this year (e.g. 2026)"),
+    sort: str = typer.Option("relevance", "--sort", help="relevance (default), cited, or recent"),
+    oa: bool = typer.Option(False, "--oa", help="open-access papers only"),
+    kind: str | None = typer.Option(None, "--type", "-t", help="work type: article, preprint, or review"),
+    long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
-    """Search articles across all publishers, relevance order.
-    TSV: year, cites, oa_status, title, doi/W-id, journal."""
+    """Search articles, preprints, and reviews across all publishers.
+    TSV: year, cites, oa_status, title, doi/W-id, journal (`--long` adds authors + abstract)."""
     q = " ".join(query).strip()
     if not q:
         _die("query cannot be empty", as_json=as_json, code="usage")
-    results = papers_mod.search(q, n=n)
+    try:
+        results = papers_mod.search(
+            q,
+            n=n,
+            since=since,
+            until=until,
+            sort=sort,
+            oa_only=oa,
+            kind=kind,
+            with_abstract=long or as_json,
+        )
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     if not results:
         _no_results(f"No results for '{q}'.", as_json)
-    _echo_works(results, as_json)
+    _echo_works(results, as_json, long=long)
 
 
 @papers_app.command("get")
@@ -634,7 +726,10 @@ def papers_get(
 ) -> None:
     """One paper: full text if an open-access copy exists, else a metadata card
     (title, authors, journal, tldr, abstract). Paywalled ≠ error — the card is the answer."""
-    w = papers_mod.get(ref)
+    try:
+        w = papers_mod.get(ref)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     if as_json:
         _emit_json(w)
         return
@@ -661,28 +756,53 @@ def papers_get(
 def papers_cites(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
     n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
+    since: int | None = typer.Option(None, "--since", "-s", help="only citing papers from this year on"),
+    sort: str = typer.Option("cited", "--sort", help="cited (default) or recent"),
+    oa: bool = typer.Option(False, "--oa", help="open-access papers only"),
+    long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
-    """Papers citing this one, most-cited first — 'who built on it?'
+    """Papers citing this one — 'who built on it?' (`--since 2024 --sort recent` for fresh follow-ups).
     Tip: a famous arXiv paper may be merged into its published record and lose its standalone
     DOI — if an arxiv id 404s, use the journal DOI, or `ko papers search "<title>"` → W-id."""
-    results = papers_mod.cites(ref, n=n)
+    try:
+        results = papers_mod.cites(
+            ref, n=n, since=since, sort=sort, oa_only=oa, with_abstract=long or as_json
+        )
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     if not results:
         _no_results(f"No citing works for {ref}.", as_json)
-    _echo_works(results, as_json)
+    _echo_works(results, as_json, long=long)
 
 
 @papers_app.command("refs")
 def papers_refs(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
     n: int = typer.Option(10, "--n", "-n", min=1, help="max results (batch cap 50)"),
+    oa: bool = typer.Option(False, "--oa", help="open-access papers only"),
+    long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """This paper's references, most-cited first — 'what does it build on?'"""
-    results = papers_mod.refs(ref, n=n)
+    try:
+        results = papers_mod.refs(ref, n=n, oa_only=oa, with_abstract=long or as_json)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     if not results:
         _no_results(f"No resolvable references for {ref}.", as_json)
-    _echo_works(results, as_json)
+    _echo_works(results, as_json, long=long)
+
+
+@papers_app.command("bib")
+def papers_bib(
+    ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
+) -> None:
+    """BibTeX citation entry (via doi.org content negotiation, with OpenAlex fallback)."""
+    try:
+        typer.echo(papers_mod.bibtex(ref))
+    except ValueError as e:
+        _die(str(e), code="usage")
 
 
 @papers_app.command("similar")
@@ -692,7 +812,10 @@ def papers_similar(
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """Related papers via Semantic Scholar recommendations (needs S2_API_KEY, free)."""
-    results = papers_mod.similar(ref, n=n)
+    try:
+        results = papers_mod.similar(ref, n=n)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     if not results:
         _no_results(f"No recommendations for {ref}.", as_json)
     _echo_works(results, as_json)

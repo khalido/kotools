@@ -857,3 +857,25 @@ def test_fetch_youtube_preserves_yt_error_code(monkeypatch):
         fetch.fetch("https://youtu.be/dQw4w9WgXcQ")
     assert exc.value.code == "no_captions"
     assert "captions disabled" in str(exc.value)
+
+
+def test_fetch_arxiv_url_falls_back_to_pdf_when_html_raises(monkeypatch):
+    """When arxiv.fetch raises (paper has no HTML/ar5iv/HF version), fetch.py falls back to PDF."""
+    from ko import arxiv as arxiv_mod
+
+    monkeypatch.setattr(
+        arxiv_mod,
+        "fetch",
+        lambda aid, **kw: (_ for _ in ()).throw(RuntimeError("does not have an HTML version")),
+    )
+    seen = []
+
+    def fake_get(url, **kw):
+        seen.append(str(url))
+        return httpx.Response(200, content=b"%PDF-1.4\n", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(fetch.httpx, "get", fake_get)
+    monkeypatch.setattr(fetch, "_pdf", lambda raw, url, save: fetch.Fetched(text="PDF body", source="pdf"))
+    r = fetch.fetch("https://arxiv.org/abs/2401.12345", save=False)
+    assert r.source == "pdf" and r.text == "PDF body"
+    assert seen == ["https://arxiv.org/pdf/2401.12345"]

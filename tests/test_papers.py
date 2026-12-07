@@ -215,3 +215,118 @@ def test_papers_404_raises_lookup_error_and_cli_not_found(monkeypatch):
     r = CliRunner().invoke(app, ["papers", "get", "10.1234/missing", "--json"])
     assert r.exit_code == 1
     assert json.loads(r.stderr)["code"] == "not_found"
+
+
+def test_papers_search_filters_sort_oa_and_abstracts(monkeypatch):
+    seen = {}
+
+    def fake_get(path, params=None):
+        seen["path"], seen["params"] = path, params
+        return {
+            "results": [
+                {
+                    "id": "https://openalex.org/W42",
+                    "doi": "https://doi.org/10.1016/j.atmosenv.2025.001",
+                    "title": "PM2.5 forecasting in Lahore",
+                    "publication_year": 2025,
+                    "cited_by_count": 12,
+                    "open_access": {"oa_status": "gold", "oa_url": "https://oa/paper.pdf"},
+                    "primary_location": {"source": {"display_name": "Atmospheric Environment"}},
+                    "authorships": [{"author": {"display_name": "S. Ali"}}],
+                    "abstract_inverted_index": {"Lahore": [0], "PM2.5": [1]},
+                }
+            ]
+        }
+
+    monkeypatch.setattr(papers, "_get", fake_get)
+    works = papers.search(
+        "lahore pm2.5",
+        n=5,
+        since=2022,
+        until=2026,
+        sort="cited",
+        oa_only=True,
+        kind="article",
+        with_abstract=True,
+    )
+    assert len(works) == 1
+    assert works[0].abstract == "Lahore PM2.5"
+    assert works[0].as_json()["doi_url"] == "https://doi.org/10.1016/j.atmosenv.2025.001"
+    f = seen["params"]["filter"]
+    assert "type:article" in f
+    assert "from_publication_date:2022-01-01" in f
+    assert "to_publication_date:2026-12-31" in f
+    assert "is_oa:true" in f
+    assert seen["params"]["sort"] == "cited_by_count:desc"
+    assert "abstract_inverted_index" in seen["params"]["select"]
+
+
+def test_papers_search_and_cites_validation(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    with pytest.raises(ValueError, match="invalid --sort"):
+        papers.search("x", sort="bogus")
+    with pytest.raises(ValueError, match="invalid --type"):
+        papers.search("x", kind="podcast")
+    with pytest.raises(ValueError, match="cannot be after"):
+        papers.search("x", since=2026, until=2022)
+
+    r = CliRunner().invoke(app, ["papers", "search", "pm2.5", "--sort", "bogus", "--json"])
+    assert r.exit_code == 2
+    assert json.loads(r.stderr)["code"] == "usage"
+
+
+def test_papers_cites_supports_since_and_recent(monkeypatch):
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append((path, params))
+        if path.startswith("/works/"):
+            return {"id": "https://openalex.org/W77"}
+        return {"results": []}
+
+    monkeypatch.setattr(papers, "_get", fake_get)
+    papers.cites("W77", n=5, since=2024, sort="recent", oa_only=True)
+    _, params = calls[-1]
+    assert "cites:W77" in params["filter"]
+    assert "from_publication_date:2024-01-01" in params["filter"]
+    assert "is_oa:true" in params["filter"]
+    assert params["sort"] == "publication_date:desc"
+
+
+def test_papers_bibtex_doi_and_openalex_fallback(monkeypatch):
+    import httpx2 as httpx
+
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kw: httpx.Response(200, text="@article{ali2025, title={PM2.5}}", request=httpx.Request("GET", url)),
+    )
+    assert papers.bibtex("10.1016/j.atmosenv.2025.001").startswith("@article{ali2025")
+
+    # doi.org fails → falls back to OpenAlex metadata synthesis
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kw: httpx.Response(404, request=httpx.Request("GET", url)),
+    )
+    monkeypatch.setattr(
+        papers,
+        "_get",
+        lambda path, params=None: {
+            "id": "https://openalex.org/W42",
+            "doi": "https://doi.org/10.1016/j.atmosenv.2025.001",
+            "title": "PM2.5 Forecasting in Lahore",
+            "publication_year": 2025,
+            "primary_location": {"source": {"display_name": "Atmospheric Environment"}},
+            "authorships": [{"author": {"display_name": "Sana Ali"}}],
+        },
+    )
+    bib = papers.bibtex("W42")
+    assert bib.startswith("@article{ali2025pm25")
+    assert "author = {Sana Ali}" in bib
+    assert "journal = {Atmospheric Environment}" in bib

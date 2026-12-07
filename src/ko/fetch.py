@@ -721,10 +721,16 @@ def _fetch(
         # the same way — don't duplicate it in the note.
         return Fetched(text=text, source="yt", note=f"youtube transcript {vid}")
     if arxiv_id := _arxiv_id(url):
-        md = arxiv_mod.fetch(arxiv_id)
-        if len(md) >= _ARXIV_MIN_CHARS:  # arxiv2md got a real render
-            return Fetched(text=md, source="arxiv", note=f"arxiv {arxiv_id}")
-        # only a scaffold came back (this paper has no HTML render) → parse the PDF instead
+        # Try HTML/ar5iv/HF markdown first (fast, LaTeX-clean); if that fails or only returns a
+        # tiny scaffold, fall through to arxiv.org/pdf so --no-save / --public-only stay honoured.
+        md = ""
+        try:
+            md = arxiv_mod.fetch(arxiv_id, fallback_pdf=False)
+        except Exception:
+            md = ""
+        if len(md) >= _ARXIV_MIN_CHARS:
+            src = arxiv_mod.last_source or "arxiv"
+            return Fetched(text=md, source="arxiv", note=f"{src} {arxiv_id}")
         try:
             resp = httpx.get(
                 f"https://arxiv.org/pdf/{arxiv_id}", headers=UA, timeout=30, follow_redirects=True
@@ -732,7 +738,9 @@ def _fetch(
             resp.raise_for_status()
             return _pdf(resp.content, f"https://arxiv.org/pdf/{arxiv_id}", save)
         except httpx.HTTPError:
-            return Fetched(text=md, source="arxiv", note=f"arxiv {arxiv_id} (scaffold; PDF unavailable)")
+            if md:
+                return Fetched(text=md, source="arxiv", note=f"arxiv {arxiv_id} (scaffold; PDF unavailable)")
+            raise FetchError(f"arXiv HTML and PDF both unavailable for {arxiv_id}", "not_found") from None
     if archive_is:
         return _archive_is(url)
     if archive:

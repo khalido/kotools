@@ -33,6 +33,7 @@ from .cli_ai import (  # needed by main()'s bare-arg dispatcher
 # Re-export group-local helpers that tests import via ko.cli
 from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # noqa: F401
 from .cli_web import (  # needed by main()'s bare-arg dispatcher
+    arxiv_app,
     hf_app,
     hn_app,
     pkg_app,
@@ -469,6 +470,16 @@ def _route(args: list[str]) -> list[str]:
             from . import hf as hf_mod
 
             if hf_mod.is_paper_ref(args[j]):
+                args.insert(1, "info")
+    elif args[0] == "arxiv":
+        if args[1:] and args[1] in ("--help", "-h"):
+            return args
+        ax_known = {c.name for c in arxiv_app.registered_commands}
+        j, saw_ddash = _first_pos(args, 1, frozenset())
+        if j < len(args) and (saw_ddash or args[j] not in ax_known):
+            from . import arxiv as arxiv_mod
+
+            if arxiv_mod.is_paper_ref(args[j]):
                 args.insert(1, "info")
     elif args[0] == "pkg":
         if args[1:] and args[1] in ("--help", "-h"):

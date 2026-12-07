@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from ko import config
 
@@ -33,16 +33,28 @@ MAILTO = "ko@khalido.dev"  # OpenAlex polite pool — better rate limits, no key
 DEFAULT_N = 10
 DEFAULT_SIMILAR_N = 5
 
+SEARCH_SORTS: dict[str, str] = {
+    "relevance": "relevance_score:desc",
+    "cited": "cited_by_count:desc",
+    "recent": "publication_date:desc",
+}
+CITES_SORTS: dict[str, str] = {
+    "cited": "cited_by_count:desc",
+    "recent": "publication_date:desc",
+}
+WORK_TYPES: tuple[str, ...] = ("article", "preprint", "review")
+
 _W_RE = re.compile(r"(?:^|openalex\.org/)(W\d+)$", re.IGNORECASE)
 # [^\s?#]+ stops before a query string/fragment so a trailing ?utm=… doesn't 404 the lookup.
 _DOI_RE = re.compile(r"(?:doi\.org/|doi:|^)(10\.\d{4,}/[^\s?#]+)", re.IGNORECASE)
 _ARXIV_RE = re.compile(r"(?:arxiv\.org/(?:abs|pdf|html)/|^)(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
 
-# list endpoints: skip the heavy fields (abstract index, references)
+# list endpoints: skip the heavy fields (abstract index, references) unless --long asks for abstracts
 _LIST_SELECT = (
     "id,doi,title,publication_year,cited_by_count,"
     "open_access,primary_location,authorships"
 )
+_LIST_SELECT_LONG = _LIST_SELECT + ",abstract_inverted_index"
 
 
 @dataclass
@@ -75,6 +87,9 @@ class Work:
     @property
     def doi_url(self) -> str:
         return f"https://doi.org/{self.doi}" if self.doi else ""
+
+    def as_json(self) -> dict:
+        return {**asdict(self), "doi_url": self.doi_url}
 
 
 def _resolve_id(ref: str) -> str:
@@ -154,17 +169,54 @@ def _work(d: dict) -> Work:
     )
 
 
-def search(query: str, n: int = DEFAULT_N) -> list[Work]:
-    """Relevance-ranked search across all publishers, preprints included
-    (OpenAlex types arxiv/bioRxiv-only works as `preprint`, not `article`)."""
+def _year_filters(since: int | None, until: int | None = None) -> list[str]:
+    for label, y in (("--since", since), ("--until", until)):
+        if y is not None and not (1900 <= y <= 2100):
+            raise ValueError(f"{label} must be a 4-digit year (1900-2100), got {y!r}")
+    if since is not None and until is not None and since > until:
+        raise ValueError(f"--since ({since}) cannot be after --until ({until})")
+    out: list[str] = []
+    if since is not None:
+        out.append(f"from_publication_date:{since}-01-01")
+    if until is not None:
+        out.append(f"to_publication_date:{until}-12-31")
+    return out
+
+
+def search(
+    query: str,
+    n: int = DEFAULT_N,
+    *,
+    since: int | None = None,
+    until: int | None = None,
+    sort: str = "relevance",
+    oa_only: bool = False,
+    kind: str | None = None,
+    with_abstract: bool = False,
+) -> list[Work]:
+    """Search across all publishers (articles, preprints, and reviews by default).
+
+    Filter by `since`/`until` year, `oa_only=True` (open-access copies only), `kind`
+    (`article` | `preprint` | `review`), and `sort` (`relevance` | `cited` | `recent`).
+    """
+    if sort not in SEARCH_SORTS:
+        raise ValueError(f"invalid --sort {sort!r}; choose one of: {', '.join(SEARCH_SORTS)}")
+    if kind is not None and kind not in WORK_TYPES:
+        raise ValueError(f"invalid --type {kind!r}; choose one of: {', '.join(WORK_TYPES)}")
+    filters = [
+        f"type:{kind}" if kind else "type:article|preprint|review",
+        *_year_filters(since, until),
+    ]
+    if oa_only:
+        filters.append("is_oa:true")
     data = _get(
         "/works",
         {
             "search": query,
-            "filter": "type:article|preprint",
-            "sort": "relevance_score:desc",
+            "filter": ",".join(filters),
+            "sort": SEARCH_SORTS[sort],
             "per_page": n,
-            "select": _LIST_SELECT,
+            "select": _LIST_SELECT_LONG if with_abstract else _LIST_SELECT,
         },
     )
     return [_work(d) for d in data["results"]]
@@ -183,26 +235,46 @@ def oa_url(ref: str) -> str:
     return (d.get("open_access") or {}).get("oa_url") or ""
 
 
-def cites(ref: str, n: int = DEFAULT_N) -> list[Work]:
-    """Works citing this paper, most-cited first — the citation graph, forward."""
+def cites(
+    ref: str,
+    n: int = DEFAULT_N,
+    *,
+    since: int | None = None,
+    sort: str = "cited",
+    oa_only: bool = False,
+    with_abstract: bool = False,
+) -> list[Work]:
+    """Works citing this paper (most-cited or newest first; filterable by year and OA)."""
+    if sort not in CITES_SORTS:
+        raise ValueError(f"invalid --sort {sort!r}; choose one of: {', '.join(CITES_SORTS)}")
+    year_f = _year_filters(since)
     rid = _resolve_id(ref)
-    # For DOI/arxiv refs, _get already validates existence (404 → RuntimeError).
+    # For DOI/arxiv refs, _get already validates existence (404 → LookupError).
     # For a bare W-id we need an explicit existence check — filtering cites:W<bogus>
     # returns empty results silently, indistinguishable from a real zero-citation paper.
     wid = _work(_get(f"/works/{rid}")).openalex_id
+    filters = [f"cites:{wid}", *year_f]
+    if oa_only:
+        filters.append("is_oa:true")
     data = _get(
         "/works",
         {
-            "filter": f"cites:{wid}",
-            "sort": "cited_by_count:desc",
+            "filter": ",".join(filters),
+            "sort": CITES_SORTS[sort],
             "per_page": n,
-            "select": _LIST_SELECT,
+            "select": _LIST_SELECT_LONG if with_abstract else _LIST_SELECT,
         },
     )
     return [_work(d) for d in data["results"]]
 
 
-def refs(ref: str, n: int = DEFAULT_N) -> list[Work]:
+def refs(
+    ref: str,
+    n: int = DEFAULT_N,
+    *,
+    oa_only: bool = False,
+    with_abstract: bool = False,
+) -> list[Work]:
     """This paper's references, batch-resolved, most-cited first (batch cap: 50).
 
     Resolve up to 50 refs *then* take the top n — OpenAlex's referenced_works
@@ -213,16 +285,68 @@ def refs(ref: str, n: int = DEFAULT_N) -> list[Work]:
     ids = parent.referenced_works[:50]
     if not ids:
         return []
+    filters = ["openalex:" + "|".join(ids)]
+    if oa_only:
+        filters.append("is_oa:true")
     data = _get(
         "/works",
         {
-            "filter": "openalex:" + "|".join(ids),
+            "filter": ",".join(filters),
             "sort": "cited_by_count:desc",
             "per_page": len(ids),
-            "select": _LIST_SELECT,
+            "select": _LIST_SELECT_LONG if with_abstract else _LIST_SELECT,
         },
     )
     return [_work(d) for d in data["results"][:n]]
+
+
+def _format_bibtex(w: Work) -> str:
+    """Synthesize a clean BibTeX entry from OpenAlex metadata (fallback when doi.org can't)."""
+    first_surname = (w.authors[0].split()[-1] if w.authors else "unknown").lower()
+    first_surname = re.sub(r"[^a-z0-9]", "", first_surname) or "paper"
+    title_word = next((re.sub(r"[^a-z0-9]", "", t.lower()) for t in w.title.split() if len(t) > 3), "work")
+    key = f"{first_surname}{w.year or ''}{title_word}"
+    lines = [f"@article{{{key},", f"  title = {{{w.title}}},"]
+    if w.authors:
+        lines.append(f"  author = {{{' and '.join(w.authors)}}},")
+    if w.journal:
+        lines.append(f"  journal = {{{w.journal}}},")
+    if w.year:
+        lines.append(f"  year = {{{w.year}}},")
+    if w.doi:
+        lines.append(f"  doi = {{{w.doi}}},")
+    if w.doi_url or w.oa_url:
+        lines.append(f"  url = {{{w.doi_url or w.oa_url}}},")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def bibtex(ref: str) -> str:
+    """BibTeX citation for any DOI, arXiv id, or OpenAlex W-id.
+    Uses doi.org content negotiation when a DOI is available, else formats OpenAlex metadata."""
+    import httpx2 as httpx
+
+    rid = _resolve_id(ref)
+    doi = rid.removeprefix("doi:") if rid.startswith("doi:") else ""
+    work: Work | None = None
+    if not doi:
+        work = _work(_get(f"/works/{rid}"))
+        doi = work.doi
+    if doi:
+        try:
+            resp = httpx.get(
+                f"https://doi.org/{doi}",
+                headers={"Accept": "application/x-bibtex"},
+                timeout=15,
+                follow_redirects=True,
+            )
+            if resp.status_code == 200 and resp.text.lstrip().startswith("@"):
+                return resp.text.strip()
+        except httpx.HTTPError:
+            pass
+    if work is None:
+        work = _work(_get(f"/works/{rid}"))
+    return _format_bibtex(work)
 
 
 # --- Semantic Scholar (enrichment only) ---

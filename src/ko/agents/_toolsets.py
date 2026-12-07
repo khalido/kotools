@@ -148,30 +148,69 @@ papers = FunctionToolset(
 
 
 @papers.tool_plain
-def arxiv_search(query: str, n: int = 5) -> list[ArxivResult]:
-    """Search arxiv for academic papers by topic. Relevance-ranked across all years (not
-    newest-first — recent work may rank low). Returns id, title, authors, abstract, pdf url."""
-    return _try("arxiv_search", arxiv_mod.search, query, max_results=n)
+def arxiv_search(
+    query: str,
+    n: int = 5,
+    recent: bool = False,
+    since_months: int | None = None,
+    categories: list[str] | None = None,
+) -> list[ArxivResult]:
+    """Search arxiv for academic papers by topic. Relevance-ranked by default (`recent=True`
+    sorts newest-first; `since_months` filters server-side; `categories` e.g. `['cs.LG']`)."""
+    return _try(
+        "arxiv_search",
+        arxiv_mod.search,
+        query,
+        max_results=n,
+        recent=recent,
+        since_months=since_months,
+        categories=categories,
+    )
 
 
 @papers.tool_plain
-def arxiv_fetch(arxiv_id: str) -> str:
-    """Read a full arxiv paper as markdown by id (e.g. 2401.12345). Use after arxiv_search."""
-    return _try("arxiv_fetch", arxiv_mod.fetch, arxiv_id)
+def arxiv_fetch(arxiv_id: str, sections: list[str] | None = None) -> str:
+    """Read an arxiv paper as markdown by id or URL (HTML→ar5iv, then HF .md, then PDF fallback).
+    Pass `sections=['Abstract', 'Methodology', 'Results']` to pull only specific sections."""
+    return _try("arxiv_fetch", arxiv_mod.fetch, arxiv_id, sections=sections)
 
 
 @papers.tool_plain
-def papers_search(query: str, n: int = 5) -> list[Work]:
-    """Cross-publisher paper search via OpenAlex (all journals, not just arxiv). Relevance-ranked,
-    all years. Returns title, year, citations, DOI, journal, open-access url."""
-    return _try("papers_search", papers_mod.search, query, n=n)
+def papers_search(
+    query: str,
+    n: int = 5,
+    since: int | None = None,
+    sort: str = "relevance",
+    oa_only: bool = False,
+    with_abstract: bool = False,
+) -> list[Work]:
+    """Cross-publisher paper search via OpenAlex (all journals, preprints, reviews).
+    Filter with `since` (4-digit year), `sort` ('relevance'|'cited'|'recent'), `oa_only=True`,
+    or `with_abstract=True` to triage abstracts in one call."""
+    return _try(
+        "papers_search",
+        papers_mod.search,
+        query,
+        n=n,
+        since=since,
+        sort=sort,
+        oa_only=oa_only,
+        with_abstract=with_abstract,
+    )
 
 
 @papers.tool_plain
-def papers_cites(ref: str, n: int = 10) -> list[Work]:
-    """Papers citing a given paper (by DOI or arxiv id), most-cited first — walk the citation graph forward for follow-on work.
-    If an arxiv id 404s (famous preprints get merged into their published record), papers_search the title and pass the resulting W-id or journal DOI instead."""
-    return _try("papers_cites", papers_mod.cites, ref, n=n)
+def papers_cites(
+    ref: str,
+    n: int = 10,
+    since: int | None = None,
+    sort: str = "cited",
+    oa_only: bool = False,
+) -> list[Work]:
+    """Papers citing a given paper (by DOI or arxiv id) — walk the citation graph forward.
+    Use `since` (year) + `sort='recent'` to avoid old mega-surveys. If an arxiv id 404s,
+    papers_search the title and pass the resulting W-id or journal DOI instead."""
+    return _try("papers_cites", papers_mod.cites, ref, n=n, since=since, sort=sort, oa_only=oa_only)
 
 
 @papers.tool_plain

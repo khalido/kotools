@@ -776,3 +776,15 @@ def test_cli_literal_defaults_match_module_constants():
     assert opt_default(cli_web.movie, "country") == tmdb.DEFAULT_COUNTRY
     assert opt_default(cli_web.book, "n") == book.DEFAULT_REVIEWS
     assert opt_default(cli_web.polymarket_top, "n") == polymarket.DEFAULT_N
+
+
+def test_route_arxiv_bare_id_and_url():
+    assert cli._route(["arxiv", "2501.11120"]) == ["arxiv", "info", "2501.11120"]
+    assert cli._route(["arxiv", "--json", "https://arxiv.org/abs/2501.11120v2"]) == [
+        "arxiv",
+        "info",
+        "--json",
+        "https://arxiv.org/abs/2501.11120v2",
+    ]
+    assert cli._route(["arxiv", "search", "pm2.5"]) == ["arxiv", "search", "pm2.5"]
+    assert cli._route(["arxiv", "--help"]) == ["arxiv", "--help"]

@@ -93,3 +93,126 @@ def test_fetch_takes_authors_from_the_api(monkeypatch):
 
     monkeypatch.setattr(arxiv_mod, "client_results", down)
     assert arxiv_mod._fix_authors(md, "1706.03762") == md  # arxiv2md's line stays
+
+
+@pytest.mark.parametrize(
+    "ref,expected",
+    [
+        ("2501.11120", "2501.11120"),
+        ("2501.11120v2", "2501.11120v2"),
+        ("arxiv:2501.11120v1", "2501.11120v1"),
+        ("hep-th/9901001", "hep-th/9901001"),
+        ("https://arxiv.org/abs/2501.11120v2", "2501.11120v2"),
+        ("https://arxiv.org/pdf/2501.11120.pdf", "2501.11120"),
+        ("https://arxiv.org/html/2501.11120v1", "2501.11120v1"),
+        ("https://hf.co/papers/2501.11120", "2501.11120"),
+    ],
+)
+def test_paper_id_and_is_paper_ref(ref, expected):
+    assert arxiv_mod.paper_id(ref) == expected
+    assert arxiv_mod.is_paper_ref(ref) is True
+
+
+def test_paper_id_rejects_garbage():
+    with pytest.raises(ValueError):
+        arxiv_mod.paper_id("not-an-arxiv-id")
+    assert arxiv_mod.is_paper_ref("search") is False
+
+
+def test_search_builds_category_and_server_date_query(monkeypatch):
+    captured = {}
+
+    def fake_results(sq):
+        captured["query"] = sq.query
+        captured["max_results"] = sq.max_results
+        return iter([])
+
+    monkeypatch.setattr(arxiv_mod, "client_results", fake_results)
+    search("air quality", max_results=7, since_months=6, categories=["cs.LG", "physics.ao-ph"])
+    assert "(air quality)" in captured["query"]
+    assert "(cat:cs.LG OR cat:physics.ao-ph)" in captured["query"]
+    assert "submittedDate:[" in captured["query"]
+    assert captured["max_results"] == 7
+
+
+def test_search_allows_cat_without_query(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(arxiv_mod, "client_results", lambda sq: (captured.setdefault("q", sq.query), iter([]))[1])
+    search("", recent=True, categories=["cs.LG"], max_results=5)
+    assert captured["q"].startswith("cat:cs.LG AND submittedDate:[")
+
+
+def test_client_results_sizes_page_to_request(monkeypatch):
+    seen = []
+
+    class FakeClient:
+        def __init__(self, page_size=100, **kw):
+            seen.append(page_size)
+
+        def results(self, sq):
+            return iter([])
+
+    monkeypatch.setattr(arxiv, "Client", FakeClient)
+    list(arxiv_mod.client_results(arxiv.Search(query="x", max_results=5)))
+    list(arxiv_mod.client_results(arxiv.Search(id_list=["2501.11120"], max_results=1)))
+    assert seen == [5, 1]
+
+
+def test_info_and_cli_json_not_found(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    rich_hit = SimpleNamespace(
+        entry_id="http://arxiv.org/abs/2501.11120v1",
+        title="Local PM2.5 Forecasting",
+        authors=[SimpleNamespace(name="A. Khan")],
+        published=datetime(2025, 1, 15, tzinfo=UTC),
+        summary="Forecasts PM2.5 in Lahore.",
+        pdf_url="http://arxiv.org/pdf/2501.11120v1",
+        primary_category="cs.LG",
+        categories=["cs.LG", "physics.ao-ph"],
+        comment="14 pages, accepted at AAAI",
+        journal_ref="AAAI 2025",
+        doi="10.1234/pm25",
+    )
+    monkeypatch.setattr(arxiv_mod, "client_results", lambda sq: iter([rich_hit]))
+    r = CliRunner().invoke(app, ["arxiv", "info", "2501.11120v1", "--json"])
+    assert r.exit_code == 0, r.output
+    data = json.loads(r.stdout)
+    assert data["short_id"] == "2501.11120v1"
+    assert data["abs_url"] == "https://arxiv.org/abs/2501.11120v1"
+    assert data["primary_category"] == "cs.LG"
+    assert data["comment"] == "14 pages, accepted at AAAI"
+
+    monkeypatch.setattr(arxiv_mod, "client_results", lambda sq: iter([]))
+    miss = CliRunner().invoke(app, ["arxiv", "info", "2501.99999", "--json"])
+    assert miss.exit_code == 1
+    assert json.loads(miss.stderr)["code"] == "not_found"
+
+
+def test_fetch_fallback_ladder_html_hf_pdf(monkeypatch):
+    big_html = "---\nauthors: [\"Noise\"]\n---\n" + ("x" * 2500)
+    monkeypatch.setattr(arxiv_mod, "_ingest_html", lambda *a, **k: big_html)
+    monkeypatch.setattr(arxiv_mod, "_api_authors", lambda pid: ["Clean Author"])
+    out = arxiv_mod.fetch("https://arxiv.org/abs/2501.11120v1")
+    assert arxiv_mod.last_source == "arxiv-html"
+    assert 'authors: ["Clean Author"]' in out
+
+    # HTML fails → HF fallback
+    monkeypatch.setattr(arxiv_mod, "_ingest_html", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no html")))
+    monkeypatch.setattr(arxiv_mod, "_fetch_hf_fallback", lambda pid: "# HF Markdown")
+    assert arxiv_mod.fetch("2501.11120") == "# HF Markdown"
+    assert arxiv_mod.last_source == "hf"
+
+    # HTML + HF both miss → PDF fallback
+    monkeypatch.setattr(arxiv_mod, "_fetch_hf_fallback", lambda pid: None)
+    monkeypatch.setattr(arxiv_mod, "_fetch_pdf_fallback", lambda pid: "<!-- page 1 -->\nPDF text")
+    assert "PDF text" in arxiv_mod.fetch("2501.11120")
+    assert arxiv_mod.last_source == "arxiv-pdf"
+
+    # --sections with no HTML fails loudly instead of silently dumping full PDF
+    with pytest.raises(RuntimeError, match="require HTML"):
+        arxiv_mod.fetch("2501.11120", sections=["Abstract"])
