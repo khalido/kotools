@@ -1,13 +1,15 @@
-"""Hugging Face paper pages (hf.co/papers). No auth needed for reads.
+"""Hugging Face papers & open-weight models (hf.co). No auth needed for public reads.
 
-The AI-papers layer ko arxiv lacks: a community-curated daily feed (upvotes ≈
-HN points for AI papers), hybrid semantic search, and per-paper links to code /
-models / datasets. Same ids as arxiv, so results compose with `ko arxiv fetch`.
+The AI-papers layer ko arxiv lacks: a community-curated daily/weekly/monthly feed
+(upvotes ≈ HN points for AI papers), hybrid semantic search, per-paper links to code /
+models / datasets, and open-weight model search (`models`). Paper ids match arxiv, so
+results compose with `ko arxiv fetch`.
 
-- `top` — Daily Papers feed, trending order
-- `search` — hybrid semantic + full-text search
-- `info` — structured metadata (upvotes, github + stars, AI summary, linked artifacts)
+- `top` — Daily Papers feed, trending order (by day, week, or month)
+- `search` — hybrid semantic + full-text paper search
+- `info` — structured paper metadata (upvotes, github + stars, AI summary, linked artifacts)
 - `get` — paper as markdown (only for papers indexed on hf.co/papers)
+- `models` — open-weight models on Hugging Face (trending, downloads, likes, modified)
 """
 
 from __future__ import annotations
@@ -24,7 +26,14 @@ HF = "https://huggingface.co"
 DEFAULT_TOP_N = 10
 DEFAULT_SEARCH_N = 10
 
-_ID_RE = re.compile(r"\d{4}\.\d{4,5}(?:v\d+)?")
+_ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
+
+_MODEL_SORTS = {
+    "trending": "trendingScore",
+    "downloads": "downloads",
+    "likes": "likes",
+    "modified": "lastModified",
+}
 
 
 @dataclass
@@ -48,12 +57,32 @@ class Paper:
         return f"https://huggingface.co/papers/{self.id}"
 
 
+@dataclass
+class HFModel:
+    id: str
+    downloads: int
+    likes: int
+    pipeline_tag: str = ""
+    library: str = ""
+    license: str = ""
+    trending_score: float = 0.0
+    last_modified: datetime | None = None
+    gated: bool = False
+
+    @property
+    def hf_url(self) -> str:
+        return f"https://huggingface.co/{self.id}"
+
+
 def paper_id(ref: str) -> str:
-    """Extract the arxiv id from an id, arxiv URL, or hf.co/papers URL."""
+    """Extract the unversioned arxiv id from an id, arxiv URL, or hf.co/papers URL.
+
+    HF indexes papers without `vN` suffixes (passing `2412.20138v1` returns 404).
+    """
     m = _ID_RE.search(ref)
     if not m:
         raise ValueError(f"no arxiv id found in {ref!r}")
-    return m.group()
+    return m.group(1)
 
 
 def _get(path: str, params: dict | None = None) -> httpx.Response:
@@ -81,11 +110,44 @@ def _paper(d: dict) -> Paper:
     )
 
 
-def top(n: int = DEFAULT_TOP_N, date: str | None = None) -> list[Paper]:
-    """Daily Papers feed, trending order. `date` is YYYY-MM-DD (default: latest)."""
+def _model(d: dict) -> HFModel:
+    tags = d.get("tags") or []
+    lic = next((t.removeprefix("license:") for t in tags if isinstance(t, str) and t.startswith("license:")), "")
+    ts_raw = d.get("lastModified") or d.get("createdAt")
+    try:
+        ts = datetime.fromisoformat(ts_raw) if ts_raw else None
+    except ValueError:
+        ts = None
+    return HFModel(
+        id=str(d.get("id") or d.get("modelId") or ""),
+        downloads=int(d.get("downloads") or 0),
+        likes=int(d.get("likes") or 0),
+        pipeline_tag=d.get("pipeline_tag") or "",
+        library=d.get("library_name") or "",
+        license=lic,
+        trending_score=float(d.get("trendingScore") or 0.0),
+        last_modified=ts,
+        gated=bool(d.get("gated")),
+    )
+
+
+def top(
+    n: int = DEFAULT_TOP_N,
+    date: str | None = None,
+    week: str | None = None,
+    month: str | None = None,
+) -> list[Paper]:
+    """Daily Papers feed, trending order. Pass at most one of `date` (YYYY-MM-DD),
+    `week` (YYYY-Www), or `month` (YYYY-MM); default is the latest daily feed."""
+    if sum(bool(x) for x in (date, week, month)) > 1:
+        raise ValueError("pass at most one of --date, --week, or --month")
     params: dict = {"limit": n, "sort": "trending"}
     if date:
         params["date"] = date
+    elif week:
+        params["week"] = week
+    elif month:
+        params["month"] = month
     data = _get("/api/daily_papers", params).json()
     return [_paper(item["paper"]) for item in data]
 
@@ -97,7 +159,7 @@ def search(query: str, n: int = DEFAULT_SEARCH_N) -> list[Paper]:
 
 
 def info(ref: str) -> Paper:
-    """Structured metadata for one paper. Raises for papers not indexed on hf.co."""
+    """Structured metadata for one paper. Raises LookupError for papers not indexed on hf.co."""
     import httpx2 as httpx
 
     pid = paper_id(ref)
@@ -105,7 +167,7 @@ def info(ref: str) -> Paper:
         return _paper(_get(f"/api/papers/{pid}").json())
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:
-            raise RuntimeError(
+            raise LookupError(
                 f"{pid} is not indexed on hf.co/papers — try `ko arxiv fetch {pid}`"
             ) from None
         raise
@@ -115,7 +177,7 @@ def get(ref: str) -> str:
     """Paper content as markdown (from the arxiv HTML version).
 
     For papers not indexed on hf.co/papers the endpoint silently serves the
-    HTML page instead — we detect that and raise (use `ko arxiv fetch` there).
+    HTML page instead — we detect that and raise LookupError (use `ko arxiv fetch` there).
     """
     import httpx2 as httpx
 
@@ -124,13 +186,36 @@ def get(ref: str) -> str:
         text = _get(f"/papers/{pid}.md").text
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 404:
-            raise RuntimeError(
+            raise LookupError(
                 f"{pid} is not indexed on hf.co/papers — try `ko arxiv fetch {pid}`"
             ) from None
         raise
     # indexed papers without an arxiv HTML version fall back to the HF page HTML
     if text.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
-        raise RuntimeError(
+        raise LookupError(
             f"no markdown version for {pid} — try `ko arxiv fetch {pid}`"
         )
     return text
+
+
+def models(
+    query: str = "",
+    n: int = DEFAULT_SEARCH_N,
+    sort: str = "trending",
+    author: str | None = None,
+    task: str | None = None,
+) -> list[HFModel]:
+    """Open-weight models on Hugging Face (`huggingface.co/api/models`)."""
+    api_sort = _MODEL_SORTS.get(sort)
+    if not api_sort:
+        valid = ", ".join(_MODEL_SORTS)
+        raise ValueError(f"unknown --sort {sort!r} (want one of: {valid})")
+    params: dict = {"sort": api_sort, "direction": "-1", "limit": n}
+    if query:
+        params["search"] = query
+    if author:
+        params["author"] = author
+    if task:
+        params["pipeline_tag"] = task
+    data = _get("/api/models", params).json()
+    return [_model(item) for item in data]

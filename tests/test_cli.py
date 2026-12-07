@@ -196,6 +196,26 @@ def test_route_models_query_default():
     assert cli._route(["models", "help"]) == ["models", "--help"]
 
 
+def test_route_hn_and_hf_shortcuts():
+    assert cli._route(["hn"]) == ["hn", "top"]
+    assert cli._route(["hn", "50195959"]) == ["hn", "item", "50195959"]
+    assert cli._route(["hn", "https://news.ycombinator.com/item?id=50195959"]) == [
+        "hn", "item", "https://news.ycombinator.com/item?id=50195959"
+    ]
+    assert cli._route(["hn", "search", "rust"]) == ["hn", "search", "rust"]
+    assert cli._route(["hn", "serch"]) == ["hn", "serch"]  # typo never misrouted
+    assert cli._route(["hn", "help"]) == ["hn", "--help"]
+
+    assert cli._route(["hf"]) == ["hf", "top"]
+    assert cli._route(["hf", "2602.08025"]) == ["hf", "info", "2602.08025"]
+    assert cli._route(["hf", "https://arxiv.org/abs/2602.08025v2"]) == [
+        "hf", "info", "https://arxiv.org/abs/2602.08025v2"
+    ]
+    assert cli._route(["hf", "models", "qwen"]) == ["hf", "models", "qwen"]
+    assert cli._route(["hf", "serch"]) == ["hf", "serch"]
+    assert cli._route(["hf", "help"]) == ["hf", "--help"]
+
+
 def test_route_known_command_and_flags_untouched():
     assert cli._route(["exa", "search", "rust"]) == ["exa", "search", "rust"]
     assert cli._route(["--version"]) == ["--version"]

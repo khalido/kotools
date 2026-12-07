@@ -54,7 +54,7 @@ exa_app = typer.Typer(
 app.add_typer(exa_app, name="exa")
 
 hf_app = typer.Typer(
-    help="Hugging Face paper pages: daily feed, semantic search, metadata (no auth).",
+    help="Hugging Face papers (daily/weekly/monthly feed, search, metadata, markdown) + open-weight models (no auth).",
     no_args_is_help=True,
 )
 app.add_typer(hf_app, name="hf")
@@ -355,15 +355,38 @@ def exa_get(
 
 def _echo_papers(papers: list[hf_mod.Paper], as_json: bool, long: bool) -> None:
     if as_json:
-        _emit_json(papers)
+        typer.echo(json.dumps([{**asdict(p), "hf_url": p.hf_url} for p in papers], default=str))
         return
     for p in papers:
         date = p.published_at.strftime("%Y-%m-%d")
         typer.echo(f"{p.id}  {p.upvotes:>4}▲  {date}  {p.title}")
-        if long and (p.ai_summary or p.summary):
-            excerpt = (p.ai_summary or p.summary)[:400].replace("\n", " ")
-            typer.echo(f"  {excerpt}")
+        if long:
+            if p.github_repo:
+                stars = f"  ({p.github_stars:,}★)" if p.github_stars else ""
+                typer.echo(f"  code: {p.github_repo}{stars}")
+            if p.ai_summary or p.summary:
+                excerpt = (p.ai_summary or p.summary)[:400].replace("\n", " ")
+                typer.echo(f"  {excerpt}")
         typer.echo("")
+
+
+def _fmt_count(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(n)
+
+
+def _echo_hf_models(models: list[hf_mod.HFModel], as_json: bool) -> None:
+    if as_json:
+        typer.echo(json.dumps([{**asdict(m), "hf_url": m.hf_url} for m in models], default=str))
+        return
+    for m in models:
+        meta = [p for p in (m.pipeline_tag, m.license, "gated" if m.gated else "") if p]
+        tail = f"  {' · '.join(meta)}" if meta else ""
+        typer.echo(f"{m.id}  {_fmt_count(m.downloads):>6}↓  {m.likes:,}♥{tail}")
+        typer.echo(f"  {m.hf_url}\n")
 
 
 # --- hf commands ---
@@ -371,26 +394,37 @@ def _echo_papers(papers: list[hf_mod.Paper], as_json: bool, long: bool) -> None:
 
 @hf_app.command("top")
 def hf_top(
-    n: int = typer.Option(hf_mod.DEFAULT_TOP_N, "--n", "-n", help="how many papers"),
-    date: str = typer.Option(
+    n: int = typer.Option(hf_mod.DEFAULT_TOP_N, "--n", "-n", min=1, help="how many papers"),
+    date: str | None = typer.Option(
         None, "--date", "-d", help="YYYY-MM-DD daily feed (default: latest)"
     ),
-    long: bool = typer.Option(False, "--long", "-l", help="include summary excerpt"),
+    week: str | None = typer.Option(
+        None, "--week", "-w", help="YYYY-Www ISO week feed (e.g. 2026-W49)"
+    ),
+    month: str | None = typer.Option(
+        None, "--month", "-m", help="YYYY-MM monthly feed (e.g. 2026-12)"
+    ),
+    long: bool = typer.Option(False, "--long", "-l", help="include summary excerpt and code link"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
-    """Daily Papers by upvotes (trending). First column is the arxiv id — feeds `ko hf info|get` and `ko arxiv fetch`."""
+    """Daily Papers by upvotes (trending). Supports `--date`, `--week`, or `--month`. First column is the arxiv id."""
     try:
-        papers = hf_mod.top(n=n, date=date)
+        papers = hf_mod.top(n=n, date=date, week=week, month=month)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     except Exception as e:
         _die_from(e, as_json=as_json)
+    if not papers:
+        period = date or week or month or "latest"
+        _no_results(f"No Hugging Face papers for {period}.", as_json)
     _echo_papers(papers, as_json, long)
 
 
 @hf_app.command("search")
 def hf_search(
     query: str = typer.Argument(..., help="search query (semantic + full-text)"),
-    n: int = typer.Option(hf_mod.DEFAULT_SEARCH_N, "--n", "-n", help="max results"),
-    long: bool = typer.Option(False, "--long", "-l", help="include summary excerpt"),
+    n: int = typer.Option(hf_mod.DEFAULT_SEARCH_N, "--n", "-n", min=1, help="max results"),
+    long: bool = typer.Option(False, "--long", "-l", help="include summary excerpt and code link"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Search AI papers on hf.co/papers (covers title, authors, content)."""
@@ -411,10 +445,12 @@ def hf_info(
     """One paper's metadata: upvotes, github + stars, AI summary, linked models/datasets/spaces."""
     try:
         p = hf_mod.info(ref)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     except Exception as e:
         _die_from(e, as_json=as_json)
     if as_json:
-        _emit_json(p)
+        typer.echo(json.dumps({**asdict(p), "hf_url": p.hf_url}, default=str))
         return
     typer.echo(f"{p.title}  ({p.upvotes}▲, {p.published_at.strftime('%Y-%m-%d')})")
     typer.echo(p.hf_url)
@@ -446,9 +482,39 @@ def hf_get(
     """Fetch a paper as markdown. Only papers indexed on hf.co/papers; else use `ko arxiv fetch`."""
     try:
         content = hf_mod.get(ref)
+    except ValueError as e:
+        _die(str(e), code="usage")
     except Exception as e:
         _die_from(e)
     _write_doc(content, out)
+
+
+@hf_app.command("models")
+def hf_models(
+    query: str = typer.Argument("", help="search query (omit for trending models)"),
+    n: int = typer.Option(hf_mod.DEFAULT_SEARCH_N, "--n", "-n", min=1, help="max models"),
+    sort: str = typer.Option(
+        "trending", "--sort", "-s", help="trending, downloads, likes, or modified"
+    ),
+    author: str | None = typer.Option(
+        None, "--author", "-a", help="filter by org/user (e.g. Qwen, google, meta-llama)"
+    ),
+    task: str | None = typer.Option(
+        None, "--task", "-t", help="pipeline tag (e.g. text-generation, image-text-to-text)"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
+) -> None:
+    """Open-weight models on Hugging Face: trending by default, or search by name/author/task."""
+    try:
+        results = hf_mod.models(query=query, n=n, sort=sort, author=author, task=task)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    if not results:
+        what = f" for '{query}'" if query else ""
+        _no_results(f"No Hugging Face models{what}.", as_json)
+    _echo_hf_models(results, as_json)
 
 
 # --- papers helpers ---
@@ -635,29 +701,92 @@ def hn_top(
     _echo_stories(stories, as_json)
 
 
+def _echo_comment_hits(hits: list[hn_mod.CommentHit], as_json: bool) -> None:
+    if as_json:
+        typer.echo(
+            json.dumps(
+                [
+                    {**asdict(c), "hn_url": c.hn_url, "story_hn_url": c.story_hn_url}
+                    for c in hits
+                ],
+                default=str,
+            )
+        )
+        return
+    for c in hits:
+        date = c.created_at.strftime("%Y-%m-%d")
+        on = f"  on {c.story_title} ({c.story_id})" if c.story_title else (f"  on #{c.story_id}" if c.story_id else "")
+        typer.echo(f"{c.id}  {date}  [{c.author}]{on}")
+        excerpt = " ".join(c.text.split())
+        if len(excerpt) > 300:
+            excerpt = excerpt[:299] + "…"
+        typer.echo(f"  {excerpt}")
+        typer.echo(f"  {c.hn_url}\n")
+
+
 @hn_app.command("search")
 def hn_search(
     query: str = typer.Argument(..., help="search query"),
     n: int = typer.Option(hn_mod.DEFAULT_SEARCH_N, "--n", "-n", min=1, help="max results"),
-    years: int = typer.Option(
-        hn_mod.DEFAULT_YEARS, "--years", "-y", min=0, help="only stories from the last N years (0 = all time)"
+    years: int | None = typer.Option(
+        None, "--years", "-y", min=0, help="only from the last N years (default: 1; 0 = all time)"
+    ),
+    days: int | None = typer.Option(
+        None, "--days", "-d", min=1, help="only from the last N days (instead of --years)"
     ),
     new: bool = typer.Option(False, "--new", help="newest first instead of by points (no points floor)"),
     min_comments: int = typer.Option(
-        0, "--min-comments", "-c", help="only stories with at least N comments"
+        0, "--min-comments", "-c", min=0, help="only stories with at least N comments"
     ),
+    show: bool = typer.Option(False, "--show", help="Show HN stories only"),
+    ask: bool = typer.Option(False, "--ask", help="Ask HN stories only"),
+    comments: bool = typer.Option(False, "--comments", help="search comments instead of stories"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
-    """Search HN stories, last year by default: title matches with 20+ points by points, then weaker matches. A URL searches all time for its submissions."""
+    """Search HN stories (last year by default: 20+ pt title matches by points, then weaker matches),
+    or comments with `--comments`. A URL searches all time for its submissions."""
+    if days is not None and years is not None:
+        _die("--days and --years are mutually exclusive", as_json=as_json, code="usage")
+    if sum(bool(f) for f in (show, ask, comments)) > 1:
+        _die("--show, --ask, and --comments are mutually exclusive", as_json=as_json, code="usage")
+    if comments and min_comments:
+        _die("--min-comments applies to stories, not --comments", as_json=as_json, code="usage")
+    eff_years = hn_mod.DEFAULT_YEARS if years is None else years
+    tag = "show_hn" if show else "ask_hn" if ask else None
     try:
+        if comments:
+            hits = hn_mod.search_comments(query, n=n, years=eff_years, days=days, by_date=new)
+            if not hits:
+                window = (
+                    f" in the last {days} day(s)"
+                    if days is not None
+                    else ("" if not eff_years else f" in the last {eff_years} year(s) (use -y 0 for all time)")
+                )
+                _no_results(f"No comments for '{query}'{window}.", as_json)
+            _echo_comment_hits(hits, as_json)
+            return
         results = hn_mod.search(
-            query, n=n, years=years, by_date=new, min_comments=min_comments
+            query,
+            n=n,
+            years=eff_years,
+            by_date=new,
+            min_comments=min_comments,
+            days=days,
+            tag=tag,
         )
     except Exception as e:
         _die_from(e, as_json=as_json)
     if not results:
-        all_time = not years or hn_mod._is_url(query)
-        window = "" if all_time else f" in the last {years} year(s) (use -y 0 for all time)"
+        all_time = (days is None and not eff_years) or hn_mod._is_url(query)
+        window = (
+            ""
+            if all_time
+            else (
+                f" in the last {days} day(s)"
+                if days is not None
+                else f" in the last {eff_years} year(s) (use -y 0 for all time)"
+            )
+        )
         _no_results(f"No results for '{query}'{window}.", as_json)
     _echo_stories(results, as_json)
 
@@ -666,36 +795,48 @@ def hn_search(
 def hn_item(
     item_id: str = typer.Argument(..., help="story id (first column of top/search) or its HN URL"),
     n: int = typer.Option(
-        hn_mod.DEFAULT_MAX_COMMENTS, "--n", "-n", help="max comments to show (0 = all)"
+        hn_mod.DEFAULT_MAX_COMMENTS, "--n", "-n", min=0, help="max comments to show (0 = all)"
+    ),
+    depth: int | None = typer.Option(
+        None, "--depth", min=0, help="max reply depth (0 = top-level only, 1 = + direct replies)"
     ),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """One story + its comment tree (as readable indented text, or `{story, comments}` JSON)."""
     try:
-        story, comments = hn_mod.item(item_id, max_comments=n)
+        story, comments = hn_mod.item(item_id, max_comments=n, max_depth=depth)
     except Exception as e:
         _die_from(e, as_json=as_json)
     if as_json:
         typer.echo(
             json.dumps(
-                {"story": asdict(story), "comments": [asdict(c) for c in comments]},
+                {
+                    "story": {**asdict(story), "hn_url": story.hn_url},
+                    "comments": [asdict(c) for c in comments],
+                },
                 default=str,
             )
         )
         return
     date = story.created_at.strftime("%Y-%m-%d")
-    typer.echo(f"{story.title}  ({story.points}pts, {date})")
+    by = f", by {story.author}" if story.author else ""
+    typer.echo(f"{story.title}  ({story.points}pts, {date}{by})")
     if story.url:
         typer.echo(story.url)
     typer.echo(story.hn_url)
+    if story.text:
+        typer.echo(f"\n{story.text}")
     if len(comments) < story.num_comments:
+        cap = f" (depth <= {depth})" if depth is not None else ""
+        hint = "--n/--depth" if depth is not None else "--n"
         typer.echo(
-            f"[showing {len(comments)} of {story.num_comments} comments — raise --n for more]",
+            f"[showing {len(comments)} of {story.num_comments} comments{cap} — raise {hint} for more]",
             err=True,
         )
     for c in comments:
         pad = "  " * (c.depth + 1)
-        typer.echo(f"\n{pad}[{c.author}]")
+        op = " (OP)" if story.author and c.author == story.author else ""
+        typer.echo(f"\n{pad}[{c.author}{op}]")
         for line in c.text.splitlines():
             typer.echo(f"{pad}{line}" if line else "")
 

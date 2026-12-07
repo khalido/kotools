@@ -187,11 +187,30 @@ def papers_get(ref: str) -> Work:
 
 
 @papers.tool_plain
+def hf_top(
+    n: int = 10,
+    date: str | None = None,
+    week: str | None = None,
+    month: str | None = None,
+) -> list[Paper]:
+    """Trending Hugging Face Daily Papers by upvotes. Pass at most one of `date` (YYYY-MM-DD),
+    `week` (YYYY-Www), or `month` (YYYY-MM); omit all for the latest daily feed."""
+    return _try("hf_top", hf_mod.top, n=n, date=date, week=week, month=month)
+
+
+@papers.tool_plain
 def hf_search(query: str, n: int = 5) -> list[Paper]:
     """Search Hugging Face Daily Papers (trending ML research). Only papers featured on hf.co/papers
     are indexed — zero results ≠ the paper doesn't exist (fall back to arxiv_search/papers_search).
     Returns title, upvotes, id, summaries, linked repos/models."""
     return _try("hf_search", hf_mod.search, query, n=n)
+
+
+@papers.tool_plain
+def hf_info(ref: str) -> Paper:
+    """Metadata for one Hugging Face paper by arxiv id or url: upvotes, GitHub repo + stars,
+    AI summary, and linked models/datasets/spaces."""
+    return _try("hf_info", hf_mod.info, ref)
 
 
 @papers.tool_plain
@@ -228,14 +247,17 @@ def hn_search(
     years: int = 1,
     by_date: bool = False,
     min_comments: int = 0,
+    days: int | None = None,
+    tag: str | None = None,
 ) -> list[Story]:
     """Search Hacker News stories by keyword. Returns title, url, points, comment count, date.
 
-    Covers the last year by default — pass years for older topics (0 = all time);
-    an empty result under the default window does NOT mean HN never discussed it.
+    Covers the last year by default — pass `days` for recent windows (e.g. days=14) or `years`
+    for older topics (0 = all time); an empty result under the default window does NOT mean HN
+    never discussed it. `tag` restricts to 'show_hn' or 'ask_hn'.
     Title matches with 20+ points first, by points; if fewer than n, matches anywhere (body, url)
     at any points fill in after them. by_date=True for newest first, any field, no floor.
-    min_comments skips stories with no discussion; it narrows on top of the years window, so
+    min_comments skips stories with no discussion; it narrows on top of the window, so
     start without it and add it only to cut a long list.
     A query starting with http(s):// is a lookup: every submission of that URL (any scheme/www), all time —
     answers 'has this been discussed on HN?'."""
@@ -247,26 +269,36 @@ def hn_search(
         years=years,
         by_date=by_date,
         min_comments=min_comments,
+        days=days,
+        tag=tag,
     )
 
 
 @news.tool_plain
-def hn_discussion(story_id: str, max_comments: int = 30) -> dict:
+def hn_discussion(
+    story_id: str, max_comments: int = 30, max_depth: int | None = None
+) -> dict:
     """Fetch a Hacker News story + its comment thread (community discussion) by story id.
     Returns the first `max_comments` comments in thread order (0 = the whole thread); ~25 is
-    plenty for the gist, since each comment costs tokens. An empty `comments` list means nobody
-    commented: don't retry. Link a story as https://news.ycombinator.com/item?id=<id>."""
+    plenty for the gist, since each comment costs tokens. Set `max_depth=1` on huge threads to
+    keep top-level comments and direct replies instead of burning the budget on one subthread.
+    An empty `comments` list means nobody commented: don't retry. Link a story as
+    https://news.ycombinator.com/item?id=<id>."""
 
     def _do():
-        story, comments = hn_mod.item(story_id, max_comments=max_comments)
-        return {
+        story, comments = hn_mod.item(story_id, max_comments=max_comments, max_depth=max_depth)
+        out: dict = {
             "title": story.title,
             "url": story.url,
+            "author": story.author,
             "points": story.points,
             "comments": [
                 {"author": c.author, "depth": c.depth, "text": c.text} for c in comments
             ],
         }
+        if story.text:
+            out["text"] = story.text
+        return out
 
     return _try("hn_discussion", _do)
 

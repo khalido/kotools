@@ -31,6 +31,8 @@ from .cli_ai import (  # needed by main()'s bare-arg dispatcher
 # Re-export group-local helpers that tests import via ko.cli
 from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # noqa: F401
 from .cli_web import (  # needed by main()'s bare-arg dispatcher
+    hf_app,
+    hn_app,
     polymarket_app,
     x_app,
     yt_app,
@@ -429,6 +431,25 @@ def _route(args: list[str]) -> list[str]:
                 break
         if j < len(args) and not args[j].startswith("-") and args[j] not in m_known:
             args.insert(1, "info")
+    elif args[0] == "hn":
+        if "--help" in args[1:] or "-h" in args[1:]:
+            return args
+        if not args[1:]:
+            args.insert(1, "top")
+        elif args[1] not in {c.name for c in hn_app.registered_commands} and (
+            args[1].isdigit() or "news.ycombinator.com/item" in args[1]
+        ):
+            args.insert(1, "item")
+    elif args[0] == "hf":
+        if "--help" in args[1:] or "-h" in args[1:]:
+            return args
+        if not args[1:]:
+            args.insert(1, "top")
+        elif args[1] not in {c.name for c in hf_app.registered_commands}:
+            from . import hf as hf_mod
+
+            if hf_mod._ID_RE.search(args[1]):
+                args.insert(1, "info")
     return args
 
 

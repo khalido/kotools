@@ -48,6 +48,8 @@ Checked 2026-11-26 against the [announcement](https://workspaceupdates.googleblo
 
 ## Plan
 
+Detailed research findings, exact tool coverage, and the step-by-step spike runbook: [google-mcp-spike.md](google-mcp-spike.md).
+
 1. **Read before building** (no code).
    - The [MCP tool reference](https://developers.google.com/workspace/reference/mcp): which tools each server has, and whether Gmail can create a draft with attachments.
    - The [agentic OAuth client doc](https://support.google.com/cloud/answer/15549257#agentic-client).

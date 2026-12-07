@@ -53,6 +53,8 @@ List commands take `-n` or `--n` to bound output (default around 10); both spell
 - `ko contacts <query>` → `ko contacts search <query>`. Anything after `contacts` (skipping `-a`/`--account`) that isn't `ls` or `search` is a search query.
 - `ko notebook ...` ≡ `ko nb ...` (Gemini Notebook).
 - `ko models <name>...` → `ko models info <name>...` (bare `ko models` lists all models).
+- `ko hn` → `ko hn top`; `ko hn <id|hn-url>` → `ko hn item <id|hn-url>`.
+- `ko hf` → `ko hf top`; `ko hf <arxiv-id|paper-url>` → `ko hf info <ref>`.
 - `ko polymarket` (alias `ko odds`) → `ko polymarket top`; `ko polymarket <keywords>` → `ko polymarket search <keywords>`. Anything that isn't `top`, `search`, `tags`, `topic` or `show` is a keyword.
 - `-h` is a synonym for `--help` everywhere.
 - `ko md-to-pdf` ≡ `ko pdf` (markdown in, PDF out; `ko doc` goes the other way).

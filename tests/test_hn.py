@@ -113,7 +113,7 @@ def test_search_url_keeps_only_that_url_and_below(monkeypatch):
 
 def test_firebase_null_item_is_clean_not_found(monkeypatch):
     monkeypatch.setattr(hn, "_get", lambda path, params=None, base=hn.ALGOLIA: None)
-    with pytest.raises(RuntimeError, match=r"HN item 42 not found"):
+    with pytest.raises(LookupError, match=r"HN item 42 not found"):
         hn._firebase_story("42")
 
 
@@ -153,7 +153,7 @@ def test_story_from_hit():
 
 
 def test_get_404_raises_clean_not_found(monkeypatch):
-    """_get on items/<id> with a 404 should raise a clean RuntimeError, not leak httpx internals."""
+    """_get on items/<id> with a 404 should raise LookupError, not leak httpx internals."""
     import httpx2 as httpx
 
     def fake_get(url, params, timeout):
@@ -161,7 +161,7 @@ def test_get_404_raises_clean_not_found(monkeypatch):
         return resp
 
     monkeypatch.setattr(httpx, "get", fake_get)
-    with pytest.raises(RuntimeError, match=r"HN item 9999999 not found"):
+    with pytest.raises(LookupError, match=r"HN item 9999999 not found"):
         hn._get("items/9999999")
 
 
@@ -277,3 +277,119 @@ def test_top_comment_falls_back_when_firebase_fails_partway(monkeypatch, capsys)
     top, reply = hn.top_comment("1")
     assert top.author == "old" and reply is None
     assert "comments are oldest first" in capsys.readouterr().err
+
+
+def test_walk_respects_max_depth():
+    tree = [
+        {
+            "author": "a",
+            "text": "top",
+            "children": [
+                {
+                    "author": "b",
+                    "text": "reply",
+                    "children": [{"author": "deep", "text": "nested", "children": []}],
+                }
+            ],
+        },
+        {"author": "c", "text": "second top", "children": []},
+    ]
+    top_only: list[hn.Comment] = []
+    hn._walk(tree, 0, top_only, limit=0, max_depth=0)
+    assert [(c.author, c.depth) for c in top_only] == [("a", 0), ("c", 0)]
+
+    shallow: list[hn.Comment] = []
+    hn._walk(tree, 0, shallow, limit=0, max_depth=1)
+    assert [(c.author, c.depth) for c in shallow] == [("a", 0), ("b", 1), ("c", 0)]
+
+
+def test_item_keeps_author_and_self_post_text_and_cli_renders_op(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    tree = {
+        "id": 99,
+        "title": "Ask HN: Best local LLM?",
+        "author": "alice",
+        "text": "<p>Running on 64GB Mac.</p>",
+        "url": None,
+        "points": 120,
+        "created_at_i": 1750000000,
+        "children": [
+            {
+                "id": 100,
+                "author": "bob",
+                "text": "Try Qwen.",
+                "children": [
+                    {
+                        "id": 101,
+                        "author": "alice",
+                        "text": "Thanks!",
+                        "children": [{"id": 102, "author": "carol", "text": "Deep", "children": []}],
+                    }
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(hn, "_tree", lambda item_id: tree)
+
+    runner = CliRunner()
+    r = runner.invoke(app, ["hn", "item", "99", "--depth", "1"])
+    assert r.exit_code == 0
+    assert "by alice" in r.stdout
+    assert "Running on 64GB Mac." in r.stdout
+    assert "[alice (OP)]" in r.stdout
+    assert "Deep" not in r.stdout
+    assert "depth <= 1" in r.stderr
+
+    r_json = runner.invoke(app, ["hn", "item", "99", "--depth", "0", "--json"])
+    assert r_json.exit_code == 0
+    payload = json.loads(r_json.stdout)
+    assert payload["story"]["author"] == "alice"
+    assert payload["story"]["text"] == "Running on 64GB Mac."
+    assert payload["story"]["hn_url"].endswith("id=99")
+    assert [c["author"] for c in payload["comments"]] == ["bob"]
+
+
+def test_search_days_tag_and_comments(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    calls = []
+    monkeypatch.setattr(hn, "_get", lambda path, params: calls.append((path, params)) or {"hits": []})
+    hn.search("ko", n=5, days=14, tag="show_hn")
+    assert calls[0][1]["tags"] == "story,show_hn"
+    assert "created_at_i>" in calls[0][1]["numericFilters"]
+
+    with pytest.raises(ValueError, match="unknown tag"):
+        hn.search("ko", tag="bogus")
+
+    comment_hit = {
+        "objectID": "777",
+        "author": "dev",
+        "comment_text": "<p>Works well in prod.</p>",
+        "story_id": 555,
+        "story_title": "Show HN: ko",
+        "created_at_i": 1750000000,
+    }
+    monkeypatch.setattr(hn, "_get", lambda path, params: {"hits": [comment_hit]})
+    hits = hn.search_comments("prod", n=5, days=7, by_date=True)
+    assert len(hits) == 1
+    assert hits[0].text == "Works well in prod."
+    assert hits[0].hn_url.endswith("id=777") and hits[0].story_hn_url.endswith("id=555")
+
+    runner = CliRunner()
+    r = runner.invoke(app, ["hn", "search", "prod", "--comments", "--json"])
+    assert r.exit_code == 0
+    data = json.loads(r.stdout)
+    assert data[0]["id"] == "777" and data[0]["story_id"] == "555"
+
+    assert runner.invoke(app, ["hn", "search", "x", "--days", "7", "--years", "1"]).exit_code == 2
+    assert runner.invoke(app, ["hn", "search", "x", "--show", "--ask"]).exit_code == 2
+    assert runner.invoke(app, ["hn", "search", "x", "--comments", "--min-comments", "5"]).exit_code == 2

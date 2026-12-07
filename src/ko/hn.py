@@ -41,6 +41,8 @@ class Story:
     points: int
     num_comments: int
     created_at: datetime
+    author: str = ""
+    text: str = ""  # self-post body (Ask HN / Show HN / Tell HN); plain text
 
     @property
     def hn_url(self) -> str:
@@ -56,6 +58,24 @@ class Comment:
     url: str = ""  # the comment's own HN link
 
 
+@dataclass
+class CommentHit:
+    id: str
+    author: str
+    text: str
+    story_id: str
+    story_title: str
+    created_at: datetime
+
+    @property
+    def hn_url(self) -> str:
+        return f"https://news.ycombinator.com/item?id={self.id}"
+
+    @property
+    def story_hn_url(self) -> str:
+        return f"https://news.ycombinator.com/item?id={self.story_id}" if self.story_id else ""
+
+
 def _get(path: str, params: dict | None = None, base: str = ALGOLIA) -> dict | list:
     import httpx2 as httpx
 
@@ -67,12 +87,13 @@ def _get(path: str, params: dict | None = None, base: str = ALGOLIA) -> dict | l
         # Extract a user-friendly id from the path for item lookups
         if status == 404 and path.startswith("items/"):
             item_id = path.split("/", 1)[1]
-            raise RuntimeError(f"HN item {item_id} not found") from None
+            raise LookupError(f"HN item {item_id} not found") from None
         raise RuntimeError(f"HN API error {status}") from None
     return resp.json()
 
 
 def _story(hit: dict) -> Story:
+    raw_text = hit.get("story_text") or ""
     return Story(
         id=str(hit["objectID"]),
         title=hit.get("title") or "",
@@ -80,6 +101,8 @@ def _story(hit: dict) -> Story:
         points=hit.get("points") or 0,
         num_comments=hit.get("num_comments") or 0,
         created_at=datetime.fromtimestamp(hit["created_at_i"], tz=UTC),
+        author=hit.get("author") or "",
+        text=_strip_html(raw_text) if raw_text else "",
     )
 
 
@@ -118,7 +141,8 @@ def front_page(n: int = DEFAULT_TOP_N) -> list[Story]:
 def _firebase_story(item_id: str) -> Story:
     d = _get(f"item/{item_id}.json", base=FIREBASE)
     if not d or "time" not in d:  # Firebase answers an unknown id with 200 + null, not a 404
-        raise RuntimeError(f"HN item {item_id} not found")
+        raise LookupError(f"HN item {item_id} not found")
+    raw_text = d.get("text") or ""
     return Story(
         id=str(d["id"]),
         title=d.get("title") or "",
@@ -126,10 +150,13 @@ def _firebase_story(item_id: str) -> Story:
         points=d.get("score") or 0,
         num_comments=d.get("descendants") or 0,
         created_at=datetime.fromtimestamp(d["time"], tz=UTC),
+        author=d.get("by") or "",
+        text=_strip_html(raw_text) if raw_text else "",
     )
 
 
 _URL_PREFIX_RE = re.compile(r"^https?://(www\.)?")
+_SEARCH_TAGS = frozenset({"show_hn", "ask_hn"})
 
 
 def _bare_url(url: str) -> str:
@@ -144,35 +171,49 @@ def _under(url: str, prefix: str) -> bool:
     return url == prefix or url.startswith((prefix + "/", prefix + "?", prefix + "#"))
 
 
+def _cutoff_filter(years: int, days: int | None) -> str | None:
+    if days is not None:
+        cutoff = datetime.now(UTC) - timedelta(days=days)
+        return f"created_at_i>{int(cutoff.timestamp())}"
+    if years:
+        cutoff = datetime.now(UTC) - timedelta(days=365 * years)
+        return f"created_at_i>{int(cutoff.timestamp())}"
+    return None
+
+
 def search(
     query: str,
     n: int = DEFAULT_SEARCH_N,
     years: int = DEFAULT_YEARS,
     by_date: bool = False,
     min_comments: int = 0,
+    days: int | None = None,
+    tag: str | None = None,
 ) -> list[Story]:
-    """Search HN stories from the last `years` years (0 = all time).
+    """Search HN stories from the last `years` years (`days` overrides `years`; years=0 = all time).
 
     Title matches with >= SEARCH_MIN_POINTS come first; if they're fewer than n, the rest fill in
     after them (title matches at any points, then body/url matches). `by_date` = newest first
-    within the same tiers, no points floor. A URL query is a lookup ("was this on HN?"): all time,
-    every submission of it.
+    within the same tiers, no points floor. `tag` restricts to `show_hn` or `ask_hn`. A URL query
+    is a lookup ("was this on HN?"): all time, every submission of it.
     """
+    if tag is not None and tag not in _SEARCH_TAGS:
+        raise ValueError(f"unknown tag {tag!r} (want one of: {', '.join(sorted(_SEARCH_TAGS))})")
     is_url = _is_url(query)
     if is_url:  # Algolia matches scheme and www as words: https:// would miss the http:// posts
         query = _bare_url(query)
     filters = []
-    if years and not is_url:
-        cutoff = datetime.now(UTC) - timedelta(days=365 * years)
-        filters.append(f"created_at_i>{int(cutoff.timestamp())}")
+    if not is_url and (time_filter := _cutoff_filter(years, days)):
+        filters.append(time_filter)
     if min_comments:
         filters.append(f"num_comments>={min_comments}")
+    tags = f"story,{tag}" if tag else "story"
 
     def fetch(min_points: int = 0, field: str | None = None) -> list[dict]:
         f = filters + ([f"points>={min_points}"] if min_points else [])
         params = {
             "query": query,
-            "tags": "story",
+            "tags": tags,
             "hitsPerPage": max(n, SEARCH_POOL),
             # typos let "trust"/"robust" match "rust" — harmless in Algolia's order (typos rank
             # last), but our points/date re-ranking lifts them to the top
@@ -206,6 +247,41 @@ def search(
     return [_story(h) for h in hits[:n]]
 
 
+def search_comments(
+    query: str,
+    n: int = DEFAULT_SEARCH_N,
+    years: int = DEFAULT_YEARS,
+    by_date: bool = False,
+    days: int | None = None,
+) -> list[CommentHit]:
+    """Search HN comments (Algolia `tags=comment`), relevance or newest-first (`by_date`)."""
+    params: dict = {
+        "query": query,
+        "tags": "comment",
+        "hitsPerPage": n,
+        "typoTolerance": "false",
+    }
+    if time_filter := _cutoff_filter(years, days):
+        params["numericFilters"] = time_filter
+    hits = _get("search_by_date" if by_date else "search", params)["hits"]
+    out: list[CommentHit] = []
+    for h in hits:
+        raw = h.get("comment_text") or ""
+        if not raw:
+            continue
+        out.append(
+            CommentHit(
+                id=str(h["objectID"]),
+                author=h.get("author") or "[deleted]",
+                text=_strip_html(raw),
+                story_id=str(h["story_id"]) if h.get("story_id") is not None else "",
+                story_title=h.get("story_title") or "",
+                created_at=datetime.fromtimestamp(h["created_at_i"], tz=UTC),
+            )
+        )
+    return out[:n]
+
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _LINK_RE = re.compile(r'<a href="([^"]+)"[^>]*>.*?</a>', re.DOTALL)
 
@@ -228,13 +304,22 @@ def _count_comments(children: list[dict]) -> int:
     )
 
 
-def _walk(children: list[dict], depth: int, out: list[Comment], limit: int) -> None:
+def _walk(
+    children: list[dict],
+    depth: int,
+    out: list[Comment],
+    limit: int,
+    max_depth: int | None = None,
+) -> None:
+    if max_depth is not None and depth > max_depth:
+        return
     for child in children:
         if limit and len(out) >= limit:
             return
         if child.get("text"):  # deleted/flagged comments come back text-less
             out.append(_comment(child, depth))
-        _walk(child.get("children") or [], depth + 1, out, limit)
+        if max_depth is None or depth < max_depth:
+            _walk(child.get("children") or [], depth + 1, out, limit, max_depth)
 
 
 def _ranked(children: list[dict], kids: list[int]) -> list[dict]:
@@ -301,17 +386,21 @@ def top_comment(story_id: str) -> tuple[Comment | None, Comment | None]:
 
 
 def item(
-    item_id: str, max_comments: int = DEFAULT_MAX_COMMENTS
+    item_id: str,
+    max_comments: int = DEFAULT_MAX_COMMENTS,
+    max_depth: int | None = None,
 ) -> tuple[Story, list[Comment]]:
     """One story + its comments, depth-first. Top-level comments in HN's ranked order (from
     Firebase); replies under them oldest first (ranking those costs a call per comment).
 
-    `max_comments=0` = no cap. Comment text is plain (HTML stripped). `item_id` may be a pasted
-    item URL (news.ycombinator.com/item?id=123).
+    `max_comments=0` = no cap. `max_depth=0` = top-level comments only, `1` = + direct replies,
+    `None` = unlimited. Comment and self-post text are plain (HTML stripped). `item_id` may be a
+    pasted item URL (news.ycombinator.com/item?id=123).
     """
     if m := re.search(r"[?&]id=(\d+)", item_id):
         item_id = m[1]
     data = _tree(item_id)
+    raw_text = data.get("text") or ""
     story = Story(
         id=str(data["id"]),
         title=data.get("title") or "",
@@ -319,10 +408,12 @@ def item(
         points=data.get("points") or 0,
         num_comments=0,  # set below to the full-tree total (not the capped count)
         created_at=datetime.fromtimestamp(data["created_at_i"], tz=UTC),
+        author=data.get("author") or "",
+        text=_strip_html(raw_text) if raw_text else "",
     )
     children = data.get("children") or []
     comments: list[Comment] = []
-    _walk(children, 0, comments, max_comments)
+    _walk(children, 0, comments, max_comments, max_depth=max_depth)
     # true total, so a capped result is detectable (len(comments) < num_comments)
     story.num_comments = _count_comments(children)
     return story, comments
