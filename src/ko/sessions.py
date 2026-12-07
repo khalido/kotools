@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -126,20 +127,31 @@ def listing(tag: str | None = None, search: str | None = None) -> list[dict]:
         out.append(entry)
 
     # filter in-memory so unsummarised sessions appear in list (graceful fallback)
+    return _filter_rows(out, tag=tag, search=search)
+
+
+def _filter_rows(
+    rows: list[dict], tag: str | None = None, search: str | None = None
+) -> list[dict]:
+    """Filter session dicts (file-merged or raw DB rows) by exact tag and title/summary substring."""
     if tag:
-        tag_lower = tag.lower()
-        out = [
-            e for e in out
-            if tag_lower in [t.lower() for t in (e.get("tags") or [])]
-        ]
+        want = tag.lower()
+
+        def _tags(r: dict) -> list[str]:
+            raw = r.get("tags") or []
+            return raw.split(",") if isinstance(raw, str) else list(raw)
+
+        # lowercase both sides — the summarizer is *asked* for lowercase tags, not guaranteed
+        rows = [r for r in rows if want in [t.lower() for t in _tags(r)]]
     if search:
         needle = search.lower()
-        out = [
-            e for e in out
-            if needle in (e.get("title") or "").lower()
-            or needle in (e.get("summary") or "").lower()
+        rows = [
+            r
+            for r in rows
+            if needle in (r.get("title") or "").lower()
+            or needle in (r.get("summary") or "").lower()
         ]
-    return out
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -227,23 +239,7 @@ def list_session_rows(tag: str | None = None, search: str | None = None) -> list
     """
     with closing(get_db()) as conn:
         rows = conn.execute("SELECT * FROM sessions ORDER BY id DESC").fetchall()
-    results = [dict(r) for r in rows]
-    if tag:
-        tag_lower = tag.lower()
-        # lowercase both sides — the summarizer is *asked* for lowercase tags, not guaranteed
-        results = [
-            r
-            for r in results
-            if tag_lower in [t.lower() for t in (r.get("tags") or "").split(",")]
-        ]
-    if search:
-        needle = search.lower()
-        results = [
-            r for r in results
-            if needle in (r.get("title") or "").lower()
-            or needle in (r.get("summary") or "").lower()
-        ]
-    return results
+    return _filter_rows([dict(r) for r in rows], tag=tag, search=search)
 
 
 def _digest(messages: list[dict], max_chars: int = 8000) -> str:
@@ -341,3 +337,104 @@ def _digest(messages: list[dict], max_chars: int = 8000) -> str:
             result_idxs.append(i)
             remaining -= len(seg_text) + 4
     return _join(sorted(result_idxs))
+
+
+# ---------------------------------------------------------------------------
+# Session summarization (populates the SQLite index via ko.llm)
+# ---------------------------------------------------------------------------
+
+_SUMMARY_SYSTEM = (
+    "You summarize agent conversation sessions. "
+    "Given a digest of a user–AI session, return:\n"
+    "- title: ≤8 words capturing the core topic (not a generic label)\n"
+    "- summary: ONE sentence with the useful takeaway (what was found/decided, not just the topic)\n"
+    "- tags: 3-5 lowercase single words for topic filtering\n"
+    "Be specific. 'Researched pydantic-ai agents' is bad; "
+    "'How pydantic-ai FunctionToolsets compose with streaming' is good."
+)
+
+_SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "summary": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "summary", "tags"],
+    "additionalProperties": False,
+}
+
+
+@dataclass
+class SessionSummary:
+    id: str
+    title: str
+    summary: str
+    tags: list[str]
+    usd: float = 0.0
+
+
+def pending(n: int | None = None) -> tuple[list[tuple[Path, dict]], int]:
+    """Sessions that need summarizing (no DB row, or file mtime newer than `summarized_at`).
+
+    Returns `(todo, already_current)` newest first, capped to `n` when given.
+    """
+    db_rows = {r["id"]: r for r in list_session_rows()}
+    todo: list[tuple[Path, dict]] = []
+    already_current = 0
+    for f in sorted(sessions_dir().glob("*.json"), reverse=True):
+        try:
+            data = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        sid = data.get("id", f.stem)
+        row = db_rows.get(sid)
+        if row:
+            # Float timestamps give sub-second accuracy (seconds-precision isoformat can
+            # round a 10ms touch into the same second as summarized_at).
+            summarized_at_f = 0.0
+            if ts := row.get("summarized_at"):
+                try:
+                    summarized_at_f = datetime.fromisoformat(ts).timestamp()
+                except ValueError:
+                    summarized_at_f = 0.0
+            if f.stat().st_mtime <= summarized_at_f:
+                already_current += 1
+                continue
+        todo.append((f, data))
+    return (todo[:n] if n is not None else todo), already_current
+
+
+def summarize_session(
+    data: dict, sid: str, *, model: str | None = None
+) -> SessionSummary | None:
+    """Summarize one session dict via `ko.llm.run(..., schema=...)` and upsert its DB row.
+
+    Returns `None` when the session has no usable message content to summarize.
+    """
+    from ko import llm
+
+    digest = _digest(data.get("messages", []))
+    if not digest.strip():
+        return None
+    raw = llm.run(
+        f"Summarize this session:\n\n{digest}",
+        model=model,
+        system=_SUMMARY_SYSTEM,
+        schema=_SUMMARY_SCHEMA,
+    )
+    parsed = json.loads(raw)
+    title = str(parsed["title"])
+    summary = str(parsed["summary"])
+    tags = [str(t) for t in (parsed.get("tags") or [])]
+    upsert_session_summary(
+        id=sid,
+        agent=data.get("agent", "unknown"),
+        model=data.get("model", "unknown"),
+        title=title,
+        summary=summary,
+        tags=tags,
+        created_at=data.get("created_at", ""),
+    )
+    usd = (llm.last_cost.usd or 0.0) if llm.last_cost else 0.0
+    return SessionSummary(id=sid, title=title, summary=summary, tags=tags, usd=usd)

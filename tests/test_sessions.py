@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 
-from ko import sessions
+from ko import llm, sessions
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -267,21 +266,23 @@ def _write_session_file(tmp_path: Path, sid: str, agent: str = "research") -> Pa
     return f
 
 
-def _make_fake_summarizer(title: str, summary: str, tags: list[str]):
-    """Return a fake Agent.run_sync that returns canned structured output."""
-    from pydantic import BaseModel
+def _patch_llm(monkeypatch, title: str, summary: str, tags: list[str], *, usd: float = 0.0005):
+    """Stub `ko.llm.run` to return structured JSON for session summarization; returns call log."""
+    calls: list[dict] = []
 
-    class SessionSummary(BaseModel):
-        title: str
-        summary: str
-        tags: list[str]
+    def fake_run(prompt, *, model=None, system=None, schema=None, **kw):
+        calls.append({"prompt": prompt, "model": model, "system": system, "schema": schema})
+        llm.last_cost = llm.RunCost(
+            model=model or "test:model",
+            input_tokens=100,
+            output_tokens=20,
+            usd=usd,
+            source="estimate",
+        )
+        return json.dumps({"title": title, "summary": summary, "tags": tags})
 
-    fake_result = MagicMock()
-    fake_result.output = SessionSummary(title=title, summary=summary, tags=tags)
-
-    fake_agent = MagicMock()
-    fake_agent.run_sync.return_value = fake_result
-    return fake_agent
+    monkeypatch.setattr(llm, "run", fake_run)
+    return calls
 
 
 def test_summarize_db_row_created(monkeypatch, tmp_path):
@@ -291,31 +292,20 @@ def test_summarize_db_row_created(monkeypatch, tmp_path):
     from ko.cli import app  # registers all sub-apps on import
 
     monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("VERCEL_AI_GATEWAY_API_KEY", "vck_test")  # resolve() checks it; Agent is faked
     sid = "20260101T000000-abc123"
     _write_session_file(tmp_path, sid)
 
-    # Monkeypatch pydantic_ai.Agent so no real model call is made
-    fake_agent = _make_fake_summarizer(
+    calls = _patch_llm(
+        monkeypatch,
         title="Transformer papers found",
         summary="Searched arxiv and found BERT and GPT-3.",
         tags=["nlp", "transformers", "papers"],
     )
 
-    import pydantic_ai
-
-    original_agent = pydantic_ai.Agent
-
-    def fake_agent_constructor(*args, **kwargs):
-        if kwargs.get("output_type") is not None:
-            return fake_agent
-        return original_agent(*args, **kwargs)
-
-    monkeypatch.setattr(pydantic_ai, "Agent", fake_agent_constructor)
-
-    runner = CliRunner()
-    result = runner.invoke(app, ["agent", "sessions", "summarize", "--n", "1"])
-    assert result.exit_code == 0, result.output + (result.exception and str(result.exception) or "")
+    result = CliRunner().invoke(app, ["agent", "sessions", "summarize", "--n", "1"])
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1 and calls[0]["schema"] == sessions._SUMMARY_SCHEMA
+    assert f"{sid}\tTransformer papers found\tnlp,transformers,papers" in result.stdout
 
     row = sessions.get_session_row(sid)
     assert row is not None
@@ -330,50 +320,22 @@ def test_summarize_idempotent(monkeypatch, tmp_path):
     from ko.cli import app  # registers all sub-apps on import
 
     monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("VERCEL_AI_GATEWAY_API_KEY", "vck_test")  # resolve() checks it; Agent is faked
     sid = "20260101T000000-idem01"
     _write_session_file(tmp_path, sid)
 
-    call_count = 0
-
-    class FakeSummary:
-        title = "Idempotent test"
-        summary = "Tested idempotence."
-        tags = ["test"]
-
-    def fake_run_sync(prompt, model=None):
-        nonlocal call_count
-        call_count += 1
-        r = MagicMock()
-        r.output = FakeSummary()
-        return r
-
-    fake_agent = MagicMock()
-    fake_agent.run_sync.side_effect = fake_run_sync
-
-    import pydantic_ai
-
-    original_agent = pydantic_ai.Agent
-
-    def fake_agent_constructor(*args, **kwargs):
-        if kwargs.get("output_type") is not None:
-            return fake_agent
-        return original_agent(*args, **kwargs)
-
-    monkeypatch.setattr(pydantic_ai, "Agent", fake_agent_constructor)
-
+    calls = _patch_llm(monkeypatch, "Idempotent test", "Tested idempotence.", ["test"])
     runner = CliRunner()
 
-    # First run — should call the model
+    # First run — calls the model
     result = runner.invoke(app, ["agent", "sessions", "summarize", "--n", "1"])
     assert result.exit_code == 0, result.output
-    assert call_count == 1
+    assert len(calls) == 1
 
-    # Second run — file mtime has not changed; should skip
+    # Second run — file mtime has not changed; skips
     result2 = runner.invoke(app, ["agent", "sessions", "summarize", "--n", "1"])
     assert result2.exit_code == 0, result2.output
-    assert call_count == 1  # no new call
-    assert "already current" in result2.output
+    assert len(calls) == 1  # no new call
+    assert "already current" in result2.stderr
 
 
 def test_summarize_stale_after_touch(monkeypatch, tmp_path):
@@ -383,44 +345,16 @@ def test_summarize_stale_after_touch(monkeypatch, tmp_path):
     from ko.cli import app  # registers all sub-apps on import
 
     monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("VERCEL_AI_GATEWAY_API_KEY", "vck_test")  # resolve() checks it; Agent is faked
     sid = "20260101T000000-stale1"
     f = _write_session_file(tmp_path, sid)
 
-    call_count = 0
-
-    class FakeSummary:
-        title = "Stale test"
-        summary = "Session was stale and re-summarized."
-        tags = ["test", "stale"]
-
-    def fake_run_sync(prompt, model=None):
-        nonlocal call_count
-        call_count += 1
-        r = MagicMock()
-        r.output = FakeSummary()
-        return r
-
-    fake_agent = MagicMock()
-    fake_agent.run_sync.side_effect = fake_run_sync
-
-    import pydantic_ai
-
-    original_agent = pydantic_ai.Agent
-
-    def fake_agent_constructor(*args, **kwargs):
-        if kwargs.get("output_type") is not None:
-            return fake_agent
-        return original_agent(*args, **kwargs)
-
-    monkeypatch.setattr(pydantic_ai, "Agent", fake_agent_constructor)
-
+    calls = _patch_llm(monkeypatch, "Stale test", "Session was stale and re-summarized.", ["test", "stale"])
     runner = CliRunner()
 
     # First run
     result = runner.invoke(app, ["agent", "sessions", "summarize", "--n", "1"])
     assert result.exit_code == 0, result.output
-    assert call_count == 1
+    assert len(calls) == 1
 
     # Touch the file to make mtime newer than summarized_at
     time.sleep(0.01)
@@ -429,7 +363,27 @@ def test_summarize_stale_after_touch(monkeypatch, tmp_path):
     # Second run — file is newer than DB row → re-summarize
     result2 = runner.invoke(app, ["agent", "sessions", "summarize", "--n", "1"])
     assert result2.exit_code == 0, result2.output
-    assert call_count == 2  # re-summarized
+    assert len(calls) == 2  # re-summarized
+
+
+def test_summarize_session_skips_empty_content(monkeypatch, tmp_path):
+    """summarize_session() returns None without calling the LLM when messages have no text."""
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(llm, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not call llm")))
+    assert sessions.summarize_session({"id": "empty-1", "messages": []}, "empty-1") is None
+
+
+def test_pending_respects_limit_and_counts_current(monkeypatch, tmp_path):
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
+    _write_session_file(tmp_path, "20260101T000000-a")
+    _write_session_file(tmp_path, "20260102T000000-b")
+    _write_session_file(tmp_path, "20260103T000000-c")
+    sessions.upsert_session_summary(
+        id="20260103T000000-c", agent="research", model="m", title="C", summary="S", tags=["t"], created_at=""
+    )
+    todo, current = sessions.pending(n=1)
+    assert current == 1
+    assert len(todo) == 1 and todo[0][1]["id"] == "20260102T000000-b"
 
 
 # ---------------------------------------------------------------------------

@@ -861,112 +861,35 @@ def agent_sessions_summarize(
     Output: one TSV line per newly summarized session (id, title, tags) on stdout.
     Progress/counts on stderr. Exit 0 on any success; exit 1 if all attempted calls failed.
     """
-    from datetime import datetime
-
-    from pydantic import BaseModel
-    from pydantic_ai import Agent
-
     from ko import sessions
-    from ko.llm import default_model
 
-    class SessionSummary(BaseModel):
-        title: str
-        summary: str
-        tags: list[str]
-
-    mdl = (
-        model or default_model()
-    )  # default_model already resolves env → config → basic tier
-
-    _summarizer = Agent(
-        instructions=(
-            "You summarize agent conversation sessions. "
-            "Given a digest of a user–AI session, return:\n"
-            "- title: ≤8 words capturing the core topic (not a generic label)\n"
-            "- summary: ONE sentence with the useful takeaway (what was found/decided, not just the topic)\n"
-            "- tags: 3-5 lowercase single words for topic filtering\n"
-            "Be specific. 'Researched pydantic-ai agents' is bad; "
-            "'How pydantic-ai FunctionToolsets compose with streaming' is good."
-        ),
-        output_type=SessionSummary,
-    )
-
-    sdir = sessions.sessions_dir()
-    all_files = sorted(sdir.glob("*.json"), reverse=True)
-
-    pending: list[tuple[Path, dict]] = []
-    already_current = 0
-
-    for f in all_files:
-        try:
-            data = json.loads(f.read_text())
-        except OSError, ValueError:
-            continue
-        sid = data.get("id", f.stem)
-        row = sessions.get_session_row(sid)
-        if row:
-            # stale if the file was modified after the last summarize
-            # Use float timestamps for sub-second accuracy (isoformat at seconds
-            # precision can round a 10ms touch into the same second as summarized_at)
-            file_mtime_f = f.stat().st_mtime
-            summarized_at_str = row.get("summarized_at") or ""
-            summarized_at_f: float = 0.0
-            if summarized_at_str:
-                try:
-                    summarized_at_f = datetime.fromisoformat(
-                        summarized_at_str
-                    ).timestamp()
-                except ValueError:
-                    summarized_at_f = 0.0
-            if file_mtime_f <= summarized_at_f:
-                already_current += 1
-                continue
-        pending.append((f, data))
-
-    if n is not None:
-        pending = pending[:n]
-
-    if not pending:
+    todo, already_current = sessions.pending(n)
+    if not todo:
         typer.echo(
             f"0 sessions summarized ({already_current} already current)", err=True
         )
         return
 
-    succeeded = 0
-    failed = 0
-    skipped = 0  # no usable content — reported separately, NOT "already current"
-    spent = 0.0  # summed actual/estimated USD across the model calls
+    succeeded = failed = skipped = 0
+    spent = 0.0
 
-    for f, data in pending:
+    for f, data in todo:
         sid = data.get("id", f.stem)
-        msgs = data.get("messages", [])
-        digest = sessions._digest(msgs)
-        if not digest.strip():
-            typer.echo(f"skip {sid}: no usable content", err=True)
-            skipped += 1
-            continue
         try:
-            result = _summarizer.run_sync(
-                f"Summarize this session:\n\n{digest}", model=models_mod.resolve(mdl)
-            )
-            s: SessionSummary = result.output
-            sessions.upsert_session_summary(
-                id=sid,
-                agent=data.get("agent", "unknown"),
-                model=data.get("model", "unknown"),
-                title=s.title,
-                summary=s.summary,
-                tags=s.tags,
-                created_at=data.get("created_at", ""),
-            )
-            rc = llm_mod.run_cost(result.all_messages())
-            spent += rc.usd or 0.0
-            tags_str = ",".join(s.tags)
-            typer.echo(f"{sid}\t{_tsv_cell(s.title)}\t{tags_str}")
-            succeeded += 1
+            res = sessions.summarize_session(data, sid, model=model)
+        except _BUGS:
+            raise
         except Exception as e:
             typer.echo(f"error summarizing {sid}: {e}", err=True)
             failed += 1
+            continue
+        if res is None:
+            typer.echo(f"skip {sid}: no usable content", err=True)
+            skipped += 1
+            continue
+        spent += res.usd
+        typer.echo(f"{res.id}\t{_tsv_cell(res.title)}\t{','.join(res.tags)}")
+        succeeded += 1
 
     skipped_note = f", {skipped} skipped (no content)" if skipped else ""
     cost_note = f" · ${spent:.4f}" if spent else ""
