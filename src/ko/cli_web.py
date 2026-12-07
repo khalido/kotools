@@ -11,6 +11,9 @@ import typer
 
 from ._cli_shared import (
     _BUGS,
+    PANEL_EVERYDAY,
+    PANEL_META,
+    PANEL_WEB,
     _big,
     _die,
     _emit_json,
@@ -47,21 +50,36 @@ arxiv_app = _NetTyper(
     "See also: `ko hf` (trending AI papers + models), `ko papers` (cross-publisher + citations).",
     no_args_is_help=True,
 )
-app.add_typer(arxiv_app, name="arxiv")
+app.add_typer(
+    arxiv_app,
+    name="arxiv",
+    short_help="arXiv preprint search + paper → markdown.",
+    rich_help_panel=PANEL_WEB,
+)
 
 exa_app = _NetTyper(
     help="exa semantic web search + URL → markdown (EXA_API_KEY required). "
     "`search` --summary/--long/--type/--category/--max-age-hours; `ko prompt exa` for the guide.",
     no_args_is_help=True,
 )
-app.add_typer(exa_app, name="exa")
+app.add_typer(
+    exa_app,
+    name="exa",
+    short_help="Exa semantic web search + URL → markdown (EXA_API_KEY).",
+    rich_help_panel=PANEL_WEB,
+)
 
 hf_app = _NetTyper(
     help="Hugging Face papers (daily/weekly/monthly feed, search, metadata, markdown) + open-weight models (no auth). "
     "Bare `ko hf` = `top`; `ko hf <arxiv-id>` = `info`. "
     "See also: `ko arxiv` (all preprints), `ko papers` (OpenAlex/S2 citations), `ko models` (hosted API models).",
 )
-app.add_typer(hf_app, name="hf")
+app.add_typer(
+    hf_app,
+    name="hf",
+    short_help="Hugging Face trending AI papers + open-weight models.",
+    rich_help_panel=PANEL_WEB,
+)
 
 polymarket_app = _NetTyper(
     help="Prediction-market odds from Polymarket (no key).\n\n"
@@ -71,14 +89,24 @@ polymarket_app = _NetTyper(
     "ko polymarket topic australia elections — every open event with all the tags, narrowest first\n\n"
     "ko polymarket show <url> — one event, every market",
 )
-app.add_typer(polymarket_app, name="polymarket")
+app.add_typer(
+    polymarket_app,
+    name="polymarket",
+    short_help="Prediction-market odds from Polymarket (alias: ko odds).",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 app.add_typer(polymarket_app, name="odds", hidden=True)  # the job's name; `polymarket` carries the help
 
 hn_app = _NetTyper(
     help="Hacker News top stories, search (stories + comments), and discussions via Algolia (no auth). "
     "Bare `ko hn` = `top`; `ko hn <id|url>` = `item`.",
 )
-app.add_typer(hn_app, name="hn")
+app.add_typer(
+    hn_app,
+    name="hn",
+    short_help="Hacker News top stories, search (stories + comments), and threads.",
+    rich_help_panel=PANEL_WEB,
+)
 
 papers_app = _NetTyper(
     help="Cross-publisher paper search + citation graph via OpenAlex (no auth; "
@@ -86,30 +114,55 @@ papers_app = _NetTyper(
     "See also: `ko hf` (daily AI papers), `ko arxiv` (raw arXiv search/markdown).",
     no_args_is_help=True,
 )
-app.add_typer(papers_app, name="papers")
+app.add_typer(
+    papers_app,
+    name="papers",
+    short_help="Cross-publisher paper search + citation graph (OpenAlex / S2).",
+    rich_help_panel=PANEL_WEB,
+)
 
 _ENGINE_HELP = (
     "OCR engine: a gateway vision model id (`llm` = the default, DeepSeek v4.1 Flash; paid) | "
     "vision (Apple, free) | tesseract; else `\\[ocr] engine`"
 )
 ocr_app = _NetTyper(help="OCR server for liteparse (`ko doc` starts its own when none is up).", no_args_is_help=True)
-app.add_typer(ocr_app, name="ocr")
+app.add_typer(
+    ocr_app,
+    name="ocr",
+    short_help="Local OCR HTTP server for liteparse.",
+    rich_help_panel=PANEL_META,
+)
 
 pkg_app = _NetTyper(help="npm/PyPI packages: `ko pkg <name>...` (or `info`) (no key).")
-app.add_typer(pkg_app, name="pkg")
+app.add_typer(
+    pkg_app,
+    name="pkg",
+    short_help="npm / PyPI package versions, advisories, and release notes.",
+    rich_help_panel=PANEL_WEB,
+)
 
 x_app = _NetTyper(
     help="X (Twitter) posts via the official XDK (X_BEARER_TOKEN required, paid tier for reads).",
     no_args_is_help=True,
 )
-app.add_typer(x_app, name="x")
+app.add_typer(
+    x_app,
+    name="x",
+    short_help="X (Twitter) search, lists, and user timelines (X_BEARER_TOKEN).",
+    rich_help_panel=PANEL_WEB,
+)
 
 yt_app = _NetTyper(
     help="YouTube: transcripts (no auth) and video/channel metadata (GOOGLE_CLOUD_API_KEY). "
     "`ko yt <url>` is the transcript.",
     no_args_is_help=True,
 )
-app.add_typer(yt_app, name="yt")
+app.add_typer(
+    yt_app,
+    name="yt",
+    short_help="YouTube transcripts, write-ups (-s), and channel uploads.",
+    rich_help_panel=PANEL_WEB,
+)
 
 
 # --- arxiv commands ---
@@ -131,9 +184,7 @@ def arxiv_search(
         "-s",
         help="restrict to the last N months (hard filter in relevance mode)",
     ),
-    n: int = typer.Option(
-        arxiv_mod.DEFAULT_MAX_RESULTS, "--n", "-n", min=1, help="max results to return"
-    ),
+    n: int = typer.Option(20, "--n", "-n", min=1, help="max results to return"),
     long: bool = typer.Option(False, "--long", "-l", help="include abstract summary"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
@@ -214,10 +265,14 @@ def _print_hits(results: list, long: bool = False) -> None:
 # WebSearch, the Anthropic API's web_search, every MCP server's web_search). `exa` names the
 # vendor — right for the group, wrong as the only spelling of "search the web". Visible here
 # because it lands in a different listing than `ko exa search`, not a duplicate of it.
-@app.command("websearch")
+@app.command(
+    "websearch",
+    short_help="Semantic web search via Exa (alias of ko exa search).",
+    rich_help_panel=PANEL_WEB,
+)
 def exa_search(
     query: str = typer.Argument(..., help="semantic search query"),
-    n: int = typer.Option(exa_mod.DEFAULT_MAX_RESULTS, "--n", "-n", help="max results"),
+    n: int = typer.Option(10, "--n", "-n", help="max results"),
     domains: str = typer.Option(
         None,
         "--domains",
@@ -390,7 +445,7 @@ def _echo_hf_models(models: list[hf_mod.HFModel], as_json: bool) -> None:
 
 @hf_app.command("top")
 def hf_top(
-    n: int = typer.Option(hf_mod.DEFAULT_TOP_N, "--n", "-n", min=1, help="how many papers"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="how many papers"),
     date: str | None = typer.Option(
         None, "--date", "-d", help="YYYY-MM-DD, 'today', or 'yesterday' (default: latest)"
     ),
@@ -418,7 +473,7 @@ def hf_top(
 @hf_app.command("search")
 def hf_search(
     query: list[str] = typer.Argument(..., help="search query (semantic + full-text; words joined)"),
-    n: int = typer.Option(hf_mod.DEFAULT_SEARCH_N, "--n", "-n", min=1, help="max results"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
     long: bool = typer.Option(False, "--long", "-l", help="include summary excerpt and code link"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
@@ -484,7 +539,7 @@ def hf_get(
 @hf_app.command("models")
 def hf_models(
     query: list[str] | None = typer.Argument(None, help="search query (omit for trending models)"),
-    n: int = typer.Option(hf_mod.DEFAULT_SEARCH_N, "--n", "-n", min=1, help="max models"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max models"),
     sort: str = typer.Option(
         "trending", "--sort", "-s", help="trending, downloads, likes, or modified"
     ),
@@ -550,7 +605,7 @@ def _echo_work_card(w: papers_mod.Work) -> None:
 @papers_app.command("search")
 def papers_search(
     query: list[str] = typer.Argument(..., help="search query (title, abstract, full-text; words joined)"),
-    n: int = typer.Option(papers_mod.DEFAULT_N, "--n", "-n", min=1, help="max results"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """Search articles across all publishers, relevance order.
@@ -605,7 +660,7 @@ def papers_get(
 @papers_app.command("cites")
 def papers_cites(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
-    n: int = typer.Option(papers_mod.DEFAULT_N, "--n", "-n", min=1, help="max results"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """Papers citing this one, most-cited first — 'who built on it?'
@@ -620,7 +675,7 @@ def papers_cites(
 @papers_app.command("refs")
 def papers_refs(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
-    n: int = typer.Option(papers_mod.DEFAULT_N, "--n", "-n", min=1, help="max results (batch cap 50)"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max results (batch cap 50)"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """This paper's references, most-cited first — 'what does it build on?'"""
@@ -633,7 +688,7 @@ def papers_refs(
 @papers_app.command("similar")
 def papers_similar(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
-    n: int = typer.Option(papers_mod.DEFAULT_SIMILAR_N, "--n", "-n", min=1, help="max results"),
+    n: int = typer.Option(5, "--n", "-n", min=1, help="max results"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """Related papers via Semantic Scholar recommendations (needs S2_API_KEY, free)."""
@@ -666,7 +721,7 @@ def _echo_stories(stories: list[hn_mod.Story], as_json: bool) -> None:
 def hn_top(
     ctx: typer.Context,
     n: int = typer.Option(
-        hn_mod.DEFAULT_TOP_N, "--n", "-n", min=1, help="how many stories (10 or 20, hckrnews-style)"
+        10, "--n", "-n", min=1, help="how many stories (10 or 20, hckrnews-style)"
     ),
     days: int = typer.Option(
         1, "--days", "-d", min=1, help="window: top stories of the last N days"
@@ -712,7 +767,7 @@ def _echo_comment_hits(hits: list[hn_mod.CommentHit], as_json: bool) -> None:
 @hn_app.command("search")
 def hn_search(
     query: list[str] = typer.Argument(..., help="search query (words joined with spaces)"),
-    n: int = typer.Option(hn_mod.DEFAULT_SEARCH_N, "--n", "-n", min=1, help="max results"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
     years: int | None = typer.Option(
         None, "--years", "-y", min=0, help="only from the last N years (default: 1; 0 = all time)"
     ),
@@ -780,7 +835,7 @@ def hn_search(
 def hn_item(
     item_id: str = typer.Argument(..., help="story id (first column of top/search) or its HN URL"),
     n: int = typer.Option(
-        hn_mod.DEFAULT_MAX_COMMENTS, "--n", "-n", min=0, help="max comments to show (0 = all)"
+        50, "--n", "-n", min=0, help="max comments to show (0 = all)"
     ),
     depth: int | None = typer.Option(
         None, "--depth", "-d", min=0, help="max reply depth (0 = top-level only, 1 = + direct replies)"
@@ -835,7 +890,11 @@ def hn_item(
 # --- doc command (root-level) ---
 
 
-@app.command("doc")
+@app.command(
+    "doc",
+    short_help="PDF/Office/image → text with page markers + OCR; shortcut: ko <file>.",
+    rich_help_panel=PANEL_WEB,
+)
 def doc(
     file: Path = typer.Argument(
         ...,
@@ -930,7 +989,11 @@ def ocr_serve(
             typer.echo(note, err=True)
 
 
-@app.command("pdf")
+@app.command(
+    "pdf",
+    short_help="Markdown → print-ready A4 PDF (alias: ko md-to-pdf).",
+    rich_help_panel=PANEL_WEB,
+)
 # Spelled-out alias for when `pdf` alone reads ambiguous. Hidden from the listing so one
 # function prints one line — the name still works, and the docstring names it.
 @app.command("md-to-pdf", hidden=True)
@@ -1017,12 +1080,12 @@ def x_search(
         None, "--list", "-l", help="restrict to a list (name/id/url) — adds list:<id> to the query"
     ),
     n: int = typer.Option(
-        x_mod.DEFAULT_MAX_RESULTS,
+        10,
         "--n", "-n",
         help="max posts; API minimum 10 per read (X bills per post read) — smaller --n just truncates the display",
     ),
     days: int = typer.Option(
-        x_mod.DEFAULT_DAYS,
+        7,
         "--days",
         "-d",
         help="how far back; >7 switches to full-archive search (years back, costs credits/read)",
@@ -1057,7 +1120,7 @@ def x_list(
         "or an x.com/i/lists/<id> URL — id/URL read any public list",
     ),
     n: int = typer.Option(
-        x_mod.DEFAULT_LIST_N,
+        20,
         "--n", "-n",
         help="max posts; API minimum 10 per read (X bills per post read) — smaller --n just truncates the display",
     ),
@@ -1076,7 +1139,7 @@ def x_user(
         ..., help="@handle, bare handle, or an x.com/<handle> profile URL"
     ),
     n: int = typer.Option(
-        x_mod.DEFAULT_MAX_RESULTS,
+        10,
         "--n", "-n",
         help="max posts; API minimum 5 per read (X bills per post read) — smaller --n just truncates the display",
     ),
@@ -1124,7 +1187,11 @@ def _fetch_banner(r: fetch_mod.Fetched) -> str:
     return "[" + " · ".join(bits) + "]"
 
 
-@app.command("fetch")
+@app.command(
+    "fetch",
+    short_help="URL → clean markdown (articles, PDFs, arxiv, YouTube, paywalls); shortcut: ko <url>.",
+    rich_help_panel=PANEL_WEB,
+)
 # The WebFetch/web_fetch spelling, for the same reason as `ko websearch`. Hidden from the
 # listing so one function prints one line — the name still works, and the docstring names it.
 @app.command("webfetch", hidden=True)
@@ -1253,14 +1320,18 @@ def _title_card(t, country: str) -> list[str]:
     return out
 
 
-@app.command("tv")
+@app.command(
+    "tv",
+    short_help="Movie/TV ratings, where to watch, and critics' reviews (alias: ko movie).",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 def tv(
     query: str = typer.Argument(..., help="movie or TV title to look up"),
     tv: bool = typer.Option(False, "--tv", help="TV shows only"),
     movie: bool = typer.Option(False, "--movie", help="movies only"),
     year: int = typer.Option(None, "--year", "-y", help="release year filter"),
     country: str = typer.Option(
-        tmdb_mod.DEFAULT_COUNTRY, "--country", "-c", help="watch-provider region"
+        "AU", "--country", "-c", help="watch-provider region"
     ),
     n: int = typer.Option(3, "--n", "-n", help="how many runner-up matches to list"),
     reviews: bool = typer.Option(False, "--reviews", "-r", help="add critics' reviews (Exa, ~$0.007)"),
@@ -1309,7 +1380,7 @@ def movie(
     query: str = typer.Argument(None, help="movie title to look up"),
     now: bool = typer.Option(False, "--now", help="films in AU cinemas now (TMDB's now-playing list), not a title"),
     year: int = typer.Option(None, "--year", "-y", help="release year filter"),
-    country: str = typer.Option(tmdb_mod.DEFAULT_COUNTRY, "--country", "-c", help="watch-provider region"),
+    country: str = typer.Option("AU", "--country", "-c", help="watch-provider region"),
     n: int = typer.Option(None, "--n", "-n", help="how many: runner-up matches (3), or films with --now (20)"),
     reviews: bool = typer.Option(False, "--reviews", "-r", help="add critics' reviews (Exa, ~$0.007)"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
@@ -1335,10 +1406,14 @@ def movie(
 # --- book command (root-level) ---
 
 
-@app.command("book")
+@app.command(
+    "book",
+    short_help="Book lookup (Open Library) + critics' reviews.",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 def book(
     query: str = typer.Argument(..., help="book title, optionally with the author"),
-    n: int = typer.Option(book_mod.DEFAULT_REVIEWS, "--n", "-n", help="how many reviews"),
+    n: int = typer.Option(5, "--n", "-n", help="how many reviews"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Critical reviews of a book: which book (Open Library), then reviews via Exa (~$0.007)."""
@@ -1429,7 +1504,11 @@ def _flight_card(f) -> list[str]:
     return lines
 
 
-@app.command("flight")
+@app.command(
+    "flight",
+    short_help="Live flight status card: times, terminal, gate (OAG).",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 def flight(
     args: list[str] = typer.Argument(..., metavar="CODE [DATE]", help="flight number (EK604, UAE604) and optional departure date: YYYY-MM-DD, today, tomorrow, yesterday"),
     as_json: bool = typer.Option(False, "--json", help="one JSON object (`[]` when there's no such flight)"),
@@ -1763,7 +1842,7 @@ def _echo_events(events, as_json: bool, per_event: int | None = 5) -> None:
         typer.echo("")
 
 
-_PM_N = typer.Option(polymarket_mod.DEFAULT_N, "--n", "-n", min=1, help="how many events")
+_PM_N = typer.Option(10, "--n", "-n", min=1, help="how many events")
 _PM_JSON = typer.Option(False, "--json", help="emit JSON instead of text")
 
 

@@ -15,6 +15,9 @@ import typer
 
 from ._cli_shared import (
     _BUGS,
+    PANEL_AI,
+    PANEL_EVERYDAY,
+    PANEL_META,
     _big,
     _clip,
     _die,
@@ -40,6 +43,12 @@ ticktick_mod = lazy("ticktick")
 usage_mod = lazy("usage")
 agents = lazy("agents")  # pydantic-ai + every toolset: the bulk of the old startup
 
+
+def _available_models() -> list[str]:
+    """Lazy autocompletion wrapper so `models_mod` never loads at CLI startup."""
+    return models_mod.available_models()
+
+
 # --- sub-apps ---
 
 mcp_app = _NetTyper(
@@ -47,7 +56,12 @@ mcp_app = _NetTyper(
     "`ko mcp inspect <name|url>` · `call` · `servers`. Names from ~/.config/ko/mcp.json.",
     no_args_is_help=True,
 )
-app.add_typer(mcp_app, name="mcp")
+app.add_typer(
+    mcp_app,
+    name="mcp",
+    short_help="Inspect, call, and audit MCP servers (mcp.json or URL).",
+    rich_help_panel=PANEL_AI,
+)
 
 tt_app = _NetTyper(
     help=(
@@ -55,7 +69,12 @@ tt_app = _NetTyper(
         "write: `add`, `done`. Bare `ko tt` lists your lists. Alias: `ko todo`."
     ),
 )
-app.add_typer(tt_app, name="tt")
+app.add_typer(
+    tt_app,
+    name="tt",
+    short_help="TickTick task lists: browse, add, complete, search (alias: ko todo).",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 app.add_typer(tt_app, name="todo", hidden=True)  # the name I reach for; `tt` carries the help
 
 publish_app = _NetTyper(
@@ -76,10 +95,20 @@ publish_app = _NetTyper(
     ),
     no_args_is_help=True,
 )
-app.add_typer(publish_app, name="publish")
+app.add_typer(
+    publish_app,
+    name="publish",
+    short_help="Deploy static sites or Markdown docs to Cloudflare Workers.",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 
 agent_app = _NetTyper(help="Saved `ko ai` sessions (`sessions`).", no_args_is_help=True)
-app.add_typer(agent_app, name="agent")
+app.add_typer(
+    agent_app,
+    name="agent",
+    short_help="Saved ko ai sessions (list, search, summarize).",
+    rich_help_panel=PANEL_AI,
+)
 app.add_typer(agent_app, name="a", hidden=True)  # shortcut: `ko a sessions`
 
 
@@ -130,7 +159,11 @@ def _first_fence(text: str) -> str:
     return m.group(1).rstrip("\n") if m else text
 
 
-@app.command("llm")
+@app.command(
+    "llm",
+    short_help="One-shot LLM call with optional files, schema, or stdin.",
+    rich_help_panel=PANEL_AI,
+)
 def llm_cmd(
     prompt: str = typer.Argument(
         ..., help="what to do; piped stdin becomes the input text"
@@ -140,7 +173,7 @@ def llm_cmd(
         "--model",
         "-m",
         help="model string, tier (basic|medium|smart), alias, or fuzzy name (e.g. glm, kimi, 'sonnet 5.5')",
-        autocompletion=models_mod.available_models,
+        autocompletion=_available_models,
     ),
     system: str = typer.Option(
         None, "--system", "-s", help="replace the default system prompt"
@@ -249,7 +282,11 @@ EACH_LIMIT = 200  # rows before --each wants --yes: a big array is a big bill, b
 
 
 @app.command("judge", hidden=True)  # the name it shipped to my other projects under
-@app.command("decide")
+@app.command(
+    "decide",
+    short_help="Typed judgment with probabilities via decision models (alias: ko judge).",
+    rich_help_panel=PANEL_AI,
+)
 def decide_cmd(
     question: str = typer.Argument(..., help="the question; piped stdin or -f is what it's about"),
     files: list[str] = typer.Option(
@@ -263,7 +300,7 @@ def decide_cmd(
         "--model",
         "-m",
         help="jev (default) gives every answer a probability; any `ko llm` model answers the same question bare",
-        autocompletion=models_mod.available_models,
+        autocompletion=_available_models,
     ),
     each: bool = typer.Option(False, "--each", help="input is a JSON array: answer the question once per row"),
     yes: bool = typer.Option(False, "--yes", "-y", help=f"with --each: allow more than {EACH_LIMIT} rows"),
@@ -453,7 +490,11 @@ def _gather(inp: str) -> tuple[str, str]:
     raise ValueError(f"{inp!r} is neither an existing file/directory nor a URL")
 
 
-@app.command("sum")
+@app.command(
+    "sum",
+    short_help="Fetch + summarize URLs, files, or stdin in one step.",
+    rich_help_panel=PANEL_AI,
+)
 def sum_cmd(
     inputs: list[str] = typer.Argument(
         None,
@@ -472,8 +513,8 @@ def sum_cmd(
         None,
         "--model",
         "-m",
-        help=f"model (default {llm_mod.SUM_MODEL}; or set `\\[llm] sum`)",
-        autocompletion=models_mod.available_models,
+        help="model (default: `\\[llm] sum` or the fast summarize model)",
+        autocompletion=_available_models,
     ),
 ) -> None:
     """Fetch + summarize in one move: `ko sum <url>`, `ko sum report.pdf`, `ko hn item 123 | ko sum`.
@@ -534,7 +575,12 @@ models_app = _NetTyper(
     "See also: `ko hf models` (open-weight Hugging Face repos).",
     invoke_without_command=True,
 )
-app.add_typer(models_app, name="models")
+app.add_typer(
+    models_app,
+    name="models",
+    short_help="Hosted API models usable with -m, specs, and host speeds.",
+    rich_help_panel=PANEL_AI,
+)
 
 
 @models_app.callback()
@@ -748,7 +794,11 @@ def _run_agent(
         _die(f"no saved session {resume!r} — see `ko agent sessions`")
 
 
-@app.command("ai")
+@app.command(
+    "ai",
+    short_help="Personal agent (web, papers, HN, ~/code read-only, memory).",
+    rich_help_panel=PANEL_AI,
+)
 def ai_cmd(
     prompt: str = typer.Argument(
         None, help="what you want done/answered; omit to enter interactive mode"
@@ -758,7 +808,7 @@ def ai_cmd(
         "--model",
         "-m",
         help="model override (default: the basic tier)",
-        autocompletion=models_mod.available_models,
+        autocompletion=_available_models,
     ),
     resume: str = typer.Option(
         None, "--resume", "-r", help="resume a saved session id"
@@ -1306,7 +1356,11 @@ def _copy_clipboard(text: str) -> None:
 # --- prompt command ---
 
 
-@app.command("prompt")
+@app.command(
+    "prompt",
+    short_help="Reusable kickoff briefs and guides ('how I build X').",
+    rich_help_panel=PANEL_AI,
+)
 def prompt_cmd(
     name: str = typer.Argument(
         None, help="brief to print; omit to list all", autocompletion=_prompt_names
@@ -1691,7 +1745,11 @@ def mcp_servers(
         typer.echo(f"{name}\t{kind}\t{target}")
 
 
-@app.command("billing")
+@app.command(
+    "billing",
+    short_help="Pay-as-you-go API balances (AI Gateway, OpenRouter).",
+    rich_help_panel=PANEL_META,
+)
 def billing(
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
@@ -1734,7 +1792,11 @@ def _tally_cells(t) -> list[str]:
     return [_big(t.calls), _big(t.tokens), _money(t.cost)]
 
 
-@app.command("usage")
+@app.command(
+    "usage",
+    short_help="Coding-agent subscription limits, local token spend, and credits.",
+    rich_help_panel=PANEL_META,
+)
 def usage(
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
     refresh: bool = typer.Option(False, "--refresh", help="ask the vendors now, not the 15-minute cache"),
@@ -1850,7 +1912,11 @@ def usage(
 # --- brief command (root-level) ---
 
 
-@app.command("brief")
+@app.command(
+    "brief",
+    short_help="Morning brief: calendar + unread email + HN + AI papers.",
+    rich_help_panel=PANEL_EVERYDAY,
+)
 def brief_cmd(
     raw: bool = typer.Option(
         False, "--raw", help="print gathered sections verbatim, skip the LLM entirely"
@@ -1859,8 +1925,8 @@ def brief_cmd(
         None,
         "--model",
         "-m",
-        help=f"model for synthesis (default: KO_DEFAULT_MODEL or {models_mod.TIERS["basic"]})",
-        autocompletion=models_mod.available_models,
+        help="model for synthesis (default: KO_DEFAULT_MODEL or the basic tier)",
+        autocompletion=_available_models,
     ),
 ) -> None:
     """Morning brief: calendar + unread email + HN top 10 + AI papers → LLM synthesis.

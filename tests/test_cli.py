@@ -705,3 +705,74 @@ def test_jsonable_honours_as_json_hook_recursively():
             return {"x": self.x, "doubled": self.x * 2}
 
     assert _jsonable({"items": [_Item(3)]}) == {"items": [{"x": 3, "doubled": 6}]}
+
+
+def test_cli_import_keeps_domain_modules_lazy():
+    """Guardrail: importing `ko.cli` must not eagerly load domain modules or heavy SDKs."""
+    import subprocess
+    import sys
+
+    code = (
+        "import json, sys, ko.cli; "
+        "eager = sorted(k for k, m in sys.modules.items() "
+        "if k.startswith('ko.') and type(m).__name__ != '_LazyModule'); "
+        "print(json.dumps(eager))"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    eager = set(json.loads(r.stdout))
+    allowed = {
+        "ko._cli_shared",
+        "ko.cli",
+        "ko.cli_ai",
+        "ko.cli_doctor",
+        "ko.cli_google",
+        "ko.cli_web",
+        "ko.config",
+        "ko.dirs",
+    }
+    assert eager <= allowed, f"unexpected eager imports on `import ko.cli`: {sorted(eager - allowed)}"
+
+
+def test_root_commands_have_panel_and_one_line_short_help():
+    """Guardrail: every visible top-level entry in `ko --help` has a panel and crisp 1-line summary."""
+    for item in [*cli.app.registered_commands, *cli.app.registered_groups]:
+        if item.hidden:
+            continue
+        label = item.name or getattr(item.callback, "__name__", "?")
+        assert item.rich_help_panel, f"top-level `{label}` is missing rich_help_panel"
+        assert item.short_help, f"top-level `{label}` is missing short_help"
+        assert "\n" not in item.short_help and len(item.short_help) <= 95, (
+            f"top-level `{label}` short_help should stay one short line: {item.short_help!r}"
+        )
+
+
+def test_cli_literal_defaults_match_module_constants():
+    """Guardrail: literal CLI option defaults (used to keep imports lazy) match their module constants."""
+    import inspect
+
+    from ko import arxiv, book, cli_web, exa, hf, hn, papers, polymarket, refs, tmdb, x
+
+    def opt_default(fn, param: str):
+        return inspect.signature(fn).parameters[param].default.default
+
+    assert cli.REFS_JOBS == refs.DEFAULT_JOBS
+    assert opt_default(cli_web.arxiv_search, "n") == arxiv.DEFAULT_MAX_RESULTS
+    assert opt_default(cli_web.exa_search, "n") == exa.DEFAULT_MAX_RESULTS
+    assert opt_default(cli_web.hf_top, "n") == hf.DEFAULT_TOP_N
+    assert opt_default(cli_web.hf_search, "n") == hf.DEFAULT_SEARCH_N
+    assert opt_default(cli_web.hf_models, "n") == hf.DEFAULT_SEARCH_N
+    assert opt_default(cli_web.papers_search, "n") == papers.DEFAULT_N
+    assert opt_default(cli_web.papers_cites, "n") == papers.DEFAULT_N
+    assert opt_default(cli_web.papers_refs, "n") == papers.DEFAULT_N
+    assert opt_default(cli_web.papers_similar, "n") == papers.DEFAULT_SIMILAR_N
+    assert opt_default(cli_web.hn_top, "n") == hn.DEFAULT_TOP_N
+    assert opt_default(cli_web.hn_search, "n") == hn.DEFAULT_SEARCH_N
+    assert opt_default(cli_web.hn_item, "n") == hn.DEFAULT_MAX_COMMENTS
+    assert opt_default(cli_web.x_search, "n") == x.DEFAULT_MAX_RESULTS
+    assert opt_default(cli_web.x_search, "days") == x.DEFAULT_DAYS
+    assert opt_default(cli_web.x_list, "n") == x.DEFAULT_LIST_N
+    assert opt_default(cli_web.x_user, "n") == x.DEFAULT_MAX_RESULTS
+    assert opt_default(cli_web.tv, "country") == tmdb.DEFAULT_COUNTRY
+    assert opt_default(cli_web.movie, "country") == tmdb.DEFAULT_COUNTRY
+    assert opt_default(cli_web.book, "n") == book.DEFAULT_REVIEWS
+    assert opt_default(cli_web.polymarket_top, "n") == polymarket.DEFAULT_N

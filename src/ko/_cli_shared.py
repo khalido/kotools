@@ -55,10 +55,17 @@ class _NetTyper(typer.Typer):
         return lambda fn: register(self._netted(fn))
 
 
+# Root `ko --help` panels: keep the 40+ top-level entries grouped and scannable.
+PANEL_WEB = "Web & Research"
+PANEL_GOOGLE = "Google"
+PANEL_AI = "AI & Agents"
+PANEL_EVERYDAY = "Everyday"
+PANEL_META = "Setup & Meta"
+
 # The root Typer app — imported by all group modules so they can self-register.
 app = _NetTyper(
-    help="ko — Ko's opinionated CLI: web/papers (exa, fetch, arxiv, hf, papers, hn), "
-    "Google (gsheets, gdocs, drive, cal, gmail, contacts, nb), llm/agents, publish, and more. `ko doctor` for setup.",
+    help="ko — Ko's opinionated CLI: web/papers, Google Workspace, LLMs/agents, everyday tools. "
+    "Shortcuts: `ko <url>`, `ko <file>`, `ko <group> help`. Run `ko doctor` for setup.",
     no_args_is_help=True,
     # Agents drive ko over bash: a clean one-line error on stderr + exit 1 is parseable;
     # Typer's default colorized multi-frame traceback box is not. We catch expected errors

@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 
 from . import config
-from ._cli_shared import _emit_json, app
+from ._cli_shared import PANEL_META, _emit_json, app
 
 Status = tuple[str, str]  # (label, rich colour)
 GREEN_NO_AUTH: Status = ("✓ no auth", "green")
@@ -234,7 +234,11 @@ def _balance_lines() -> list[str]:
     return out
 
 
-@app.command("doctor")
+@app.command(
+    "doctor",
+    short_help="Setup health check: every tool, key, and binary.",
+    rich_help_panel=PANEL_META,
+)
 def doctor(
     as_json: bool = typer.Option(
         False, "--json", help="emit JSON (tools, settings, dirs) — full values, no table truncation"

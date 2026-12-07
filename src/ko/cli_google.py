@@ -11,10 +11,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 import typer
-from googleapiclient.errors import HttpError
 
-from . import config, google_auth
+from . import config
 from ._cli_shared import (
+    PANEL_GOOGLE,
     _die,
     _emit_json,
     _fmt_day,
@@ -32,11 +32,12 @@ gcal_mod = lazy("gcal")
 gdocs_mod = lazy("gdocs")
 gdrive_mod = lazy("gdrive")
 gmail_mod = lazy("gmail")
+google_auth = lazy("google_auth")
 gsheets_mod = lazy("gsheets")
 notebook_mod = lazy("notebook")
 
 
-def _http_error_msg(e: HttpError) -> str:
+def _http_error_msg(e) -> str:
     """Clean human-readable message from a Google HttpError.
     Uses the API's own reason string (e.g. 'Unable to parse range: BadTab!A1')
     instead of the full repr which leaks API URLs."""
@@ -51,6 +52,8 @@ def _google_errors(as_json: bool = False):
     (400 bad range, 429 quota, 5xx), AuthError (no usable token — carries its `fix`), or a
     network blip. Turns each into a clean `_die` line instead of a traceback. Every command in
     the Google groups runs inside it (`_GoogleTyper`), so none can forget."""
+    from googleapiclient.errors import HttpError
+
     try:
         yield
     except google_auth.AuthError as e:
@@ -95,7 +98,12 @@ gsheets_app = _GoogleTyper(
     ),
     no_args_is_help=True,
 )
-app.add_typer(gsheets_app, name="gsheets")
+app.add_typer(
+    gsheets_app,
+    name="gsheets",
+    short_help="Google Sheets read/write (TSV/JSON), tabs, and aliases.",
+    rich_help_panel=PANEL_GOOGLE,
+)
 app.add_typer(gsheets_app, name="gs", hidden=True)  # shortcut alias
 
 gdocs_app = _GoogleTyper(
@@ -107,7 +115,12 @@ gdocs_app = _GoogleTyper(
     ),
     no_args_is_help=True,
 )
-app.add_typer(gdocs_app, name="gdocs")
+app.add_typer(
+    gdocs_app,
+    name="gdocs",
+    short_help="Google Docs ↔ Markdown, tabs, and comments.",
+    rich_help_panel=PANEL_GOOGLE,
+)
 app.add_typer(gdocs_app, name="gd", hidden=True)  # shortcut alias
 
 cal_app = _GoogleTyper(
@@ -116,7 +129,12 @@ cal_app = _GoogleTyper(
         "also `day`, `find`, `cals`, `add` (lands where `cal use` says)."
     ),
 )
-app.add_typer(cal_app, name="cal")
+app.add_typer(
+    cal_app,
+    name="cal",
+    short_help="Google Calendar across accounts: next 7 days, day, find, add.",
+    rich_help_panel=PANEL_GOOGLE,
+)
 
 gmail_app = _GoogleTyper(
     help=(
@@ -126,7 +144,12 @@ gmail_app = _GoogleTyper(
         "answers a thread. Sending is opt-in (`draft send`)."
     ),
 )
-app.add_typer(gmail_app, name="gmail")
+app.add_typer(
+    gmail_app,
+    name="gmail",
+    short_help="Gmail threads, search, attachments, and drafts (send opt-in).",
+    rich_help_panel=PANEL_GOOGLE,
+)
 
 gmail_draft_app = _GoogleTyper(
     help=(
@@ -144,7 +167,12 @@ drive_app = _GoogleTyper(
     help="Mirror a Drive folder locally (`ls`, `pull`) and push edits back in place (`push`); never deletes, refuses both-sides-changed.",
     no_args_is_help=True,
 )
-app.add_typer(drive_app, name="drive")
+app.add_typer(
+    drive_app,
+    name="drive",
+    short_help="Mirror a Google Drive folder locally (ls, pull, push).",
+    rich_help_panel=PANEL_GOOGLE,
+)
 
 contacts_app = _GoogleTyper(
     help=(
@@ -153,7 +181,12 @@ contacts_app = _GoogleTyper(
     ),
     no_args_is_help=True,
 )
-app.add_typer(contacts_app, name="contacts")
+app.add_typer(
+    contacts_app,
+    name="contacts",
+    short_help="Search and list Google Contacts.",
+    rich_help_panel=PANEL_GOOGLE,
+)
 
 nb_app = _GoogleTyper(
     help=(
@@ -162,7 +195,12 @@ nb_app = _GoogleTyper(
     ),
     no_args_is_help=True,
 )
-app.add_typer(nb_app, name="nb")
+app.add_typer(
+    nb_app,
+    name="nb",
+    short_help="Gemini Notebook (alias: notebook): list, show, create, add sources.",
+    rich_help_panel=PANEL_GOOGLE,
+)
 app.add_typer(nb_app, name="notebook", hidden=True)
 
 
@@ -176,7 +214,12 @@ google_app = _GoogleTyper(
     ),
     no_args_is_help=True,
 )
-app.add_typer(google_app, name="google")
+app.add_typer(
+    google_app,
+    name="google",
+    short_help="Manage Google OAuth accounts shared by all Google commands.",
+    rich_help_panel=PANEL_GOOGLE,
+)
 
 _ACCOUNT_OPT = typer.Option(
     None, "--account", "-a", help="Google account tag (default: `ko google use`; `ko google accounts` lists them)"
@@ -932,6 +975,8 @@ def _confirm_overwrite(target: str, new_md: str, force: bool) -> None:
     """Guard an in-place doc overwrite: pull the current doc, show its title + a diff vs the new
     Markdown, and confirm — unless --force. Aborts if declined or there's no TTY. The title is the
     real wrong-id catch (you notice 'Overwrite "Budget 2026"?' when you meant the proposal)."""
+    from googleapiclient.errors import HttpError
+
     try:
         current = gdrive_mod.export_markdown(target)  # first: a Sheet/Slides id 400s here
         title = gdocs_mod.get_info(target).title
@@ -1252,6 +1297,8 @@ def cal_find(
 @cal_app.command("cals")
 def cal_cals(as_json: bool = typer.Option(False, "--json", help="emit JSON")) -> None:
     """List calendars across accounts (TSV: account, id, name, role, primary)."""
+    from googleapiclient.errors import HttpError
+
     rows = []
     for acct in _cal_accounts():
         try:

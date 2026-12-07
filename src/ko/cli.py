@@ -14,6 +14,7 @@ from . import (  # noqa: F401  — triggers sub-app self-registration
     cli_web,
 )
 from ._cli_shared import (  # noqa: F401 — re-exported for tests
+    PANEL_META,
     _die,
     _die_from,
     _fmt_day,
@@ -39,7 +40,9 @@ from .cli_web import (  # needed by main()'s bare-arg dispatcher
     x_app,
     yt_app,
 )
-from .refs import DEFAULT_JOBS as REFS_JOBS
+
+# Keep literal matching refs.DEFAULT_JOBS so `ko.refs` stays lazy until `ko refs` runs.
+REFS_JOBS = 8
 
 
 def _version_callback(value: bool) -> None:
@@ -79,7 +82,12 @@ refs_app = _NetTyper(
     "all clones (parallel, --ff-only). Also: setup (bootstrap the baked-in set), add <url>, list.",
     invoke_without_command=True,
 )
-app.add_typer(refs_app, name="refs")
+app.add_typer(
+    refs_app,
+    name="refs",
+    short_help="Manage ~/code/refs read-only reference repo clones.",
+    rich_help_panel=PANEL_META,
+)
 
 
 def _refs_pull(yes: bool, jobs: int) -> None:
@@ -250,7 +258,11 @@ def refs_list(
         typer.echo(f"{row['name']}\t{row['version']}\t{row['origin']}")
 
 
-@app.command("logs")
+@app.command(
+    "logs",
+    short_help="Recent ko command log events and errors (JSONL).",
+    rich_help_panel=PANEL_META,
+)
 def logs_cmd(
     n: int = typer.Option(20, "--n", "-n", help="how many recent events"),
     errors: bool = typer.Option(False, "--errors", help="only failed commands (warnings + errors)"),
