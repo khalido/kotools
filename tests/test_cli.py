@@ -627,3 +627,81 @@ def test_die_from_wrapped_broken_pipe_stays_exit_1_and_logs(monkeypatch, tmp_pat
 
     events = logs.recent(5)
     assert len(events) == 1 and events[0]["exit_code"] == 1 and events[0]["error"] == "error"
+
+
+def test_all_registered_typer_apps_use_net_typer():
+    """Guardrail: every Typer app/sub-app in ko must be a `_NetTyper` (including `_GoogleTyper`)."""
+    from ko._cli_shared import _NetTyper
+
+    def walk(t):
+        assert isinstance(t, _NetTyper), f"{t} is a bare Typer, not _NetTyper"
+        for grp in t.registered_groups:
+            if grp.typer_instance is not None:
+                walk(grp.typer_instance)
+
+    walk(cli.app)
+
+
+def test_net_typer_catches_ko_error_and_wraps_aliases_once():
+    """`_NetTyper` propagates KoError code/fix in both modes and doesn't double-wrap aliases."""
+    from typer.testing import CliRunner
+
+    from ko import config
+    from ko._cli_shared import _NetTyper
+
+    sub = _NetTyper()
+    calls = 0
+
+    @sub.command("a")
+    @sub.command("b")
+    def boom(as_json: bool = typer.Option(False, "--json")):
+        nonlocal calls
+        calls += 1
+        raise config.KoError("token expired", code="auth", fix="ko google auth work")
+
+    r_txt = CliRunner().invoke(sub, ["a"])
+    assert r_txt.exit_code == 1
+    assert "token expired — run `ko google auth work`" in r_txt.stderr
+
+    r_json = CliRunner().invoke(sub, ["b", "--json"])
+    assert r_json.exit_code == 1
+    assert json.loads(r_json.stderr) == {
+        "error": "token expired",
+        "code": "auth",
+        "fix": "ko google auth work",
+    }
+    assert calls == 2
+    assert getattr(boom, "_ko_netted", False) is True
+
+
+def test_doc_and_gsheets_alias_emit_json_errors(tmp_path):
+    """Regression: usage errors in `ko doc` and `ko gsheets alias` honour `--json`."""
+    from typer.testing import CliRunner
+
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"%PDF-1.4\n")
+    for argv in (
+        ["doc", str(f), "--describe", "--json"],
+        ["doc", str(f), "--deep", "--json"],
+        ["gsheets", "alias", "no_such_alias_xyz", "--json"],
+    ):
+        r = CliRunner().invoke(cli.app, argv)
+        assert r.exit_code == 2, (argv, r.output)
+        assert r.stdout == ""
+        err = json.loads(r.stderr)
+        assert err["code"] == "usage" and err["error"]
+
+
+def test_jsonable_honours_as_json_hook_recursively():
+    from dataclasses import dataclass
+
+    from ko._cli_shared import _jsonable
+
+    @dataclass
+    class _Item:
+        x: int
+
+        def as_json(self) -> dict:
+            return {"x": self.x, "doubled": self.x * 2}
+
+    assert _jsonable({"items": [_Item(3)]}) == {"items": [{"x": 3, "doubled": 6}]}

@@ -10,7 +10,6 @@ import sys
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
-from typing import NoReturn
 
 import typer
 
@@ -19,9 +18,9 @@ from ._cli_shared import (
     _big,
     _clip,
     _die,
-    _die_from,
     _emit_json,
     _link,
+    _NetTyper,
     _no_results,
     _reject_group_flags,
     _table,
@@ -43,14 +42,14 @@ agents = lazy("agents")  # pydantic-ai + every toolset: the bulk of the old star
 
 # --- sub-apps ---
 
-mcp_app = typer.Typer(
+mcp_app = _NetTyper(
     help="Inspect/call MCP servers by name or url (ko is itself an MCP client). "
     "`ko mcp inspect <name|url>` · `call` · `servers`. Names from ~/.config/ko/mcp.json.",
     no_args_is_help=True,
 )
 app.add_typer(mcp_app, name="mcp")
 
-tt_app = typer.Typer(
+tt_app = _NetTyper(
     help=(
         "TickTick lists/tasks (TICKTICK_API_KEY). Read: `lists`, `items <list>`, `search`; "
         "write: `add`, `done`. Bare `ko tt` lists your lists. Alias: `ko todo`."
@@ -59,7 +58,7 @@ tt_app = typer.Typer(
 app.add_typer(tt_app, name="tt")
 app.add_typer(tt_app, name="todo", hidden=True)  # the name I reach for; `tt` carries the help
 
-publish_app = typer.Typer(
+publish_app = _NetTyper(
     help=(
         "Publish a folder to Cloudflare; re-publishing overwrites the same URL. "
         "Two steps: scaffold a site, then deploy it.\n\n"
@@ -79,7 +78,7 @@ publish_app = typer.Typer(
 )
 app.add_typer(publish_app, name="publish")
 
-agent_app = typer.Typer(help="Saved `ko ai` sessions (`sessions`).", no_args_is_help=True)
+agent_app = _NetTyper(help="Saved `ko ai` sessions (`sessions`).", no_args_is_help=True)
 app.add_typer(agent_app, name="agent")
 app.add_typer(agent_app, name="a", hidden=True)  # shortcut: `ko a sessions`
 
@@ -182,21 +181,18 @@ def llm_cmd(
         except ValueError as e:
             _die(str(e), code="usage")
     stdin, attachments = _inputs(files, tag=True)
-    try:
-        out = llm_mod.run(
-            prompt,
-            stdin=stdin,
-            model=model,
-            system=system,
-            schema=schema_obj,
-            attachments=attachments or None,
-            unwrap_items=unwrap_items,
-        )
-        typer.echo(_first_fence(out) if extract else out)
-        if llm_mod.last_cost:
-            typer.echo(llm_mod.last_cost.note, err=True)
-    except Exception as e:
-        _die_from(e)
+    out = llm_mod.run(
+        prompt,
+        stdin=stdin,
+        model=model,
+        system=system,
+        schema=schema_obj,
+        attachments=attachments or None,
+        unwrap_items=unwrap_items,
+    )
+    typer.echo(_first_fence(out) if extract else out)
+    if llm_mod.last_cost:
+        typer.echo(llm_mod.last_cost.note, err=True)
 
 
 def _inputs(files: list[str] | None, *, tag: bool = False, as_json: bool = False) -> tuple[str | None, list]:
@@ -295,10 +291,7 @@ def decide_cmd(
     rows = _json_array(text)
     if rows is not None and len(rows) > 1:
         typer.echo(f"note: input is a JSON array of {len(rows)} rows, judged as one; --each judges each row", err=True)
-    try:
-        d = llm_mod.decide(question, text, model=model, choice=choice_opts, score=score_opts, tags=tag_opts)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    d = llm_mod.decide(question, text, model=model, choice=choice_opts, score=score_opts, tags=tag_opts)
     if as_json:
         _emit_json(d)
     else:
@@ -347,10 +340,7 @@ def _decide_each(question: str, text: str, opts: dict, *, yes: bool, as_json: bo
         _no_results("no rows to decide on", as_json)
     if len(rows) > EACH_LIMIT and not yes:
         _die(f"{len(rows)} rows is over {EACH_LIMIT}: pass --yes to go ahead", as_json=as_json, code="usage")
-    try:
-        results = llm_mod.decide_each(question, rows, **opts)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = llm_mod.decide_each(question, rows, **opts)
     failed = [i for i, r in enumerate(results, 1) if isinstance(r, Exception)]
     if as_json:
         _emit_json([
@@ -507,10 +497,7 @@ def sum_cmd(
 
     def _one(label: str, text: str) -> str:
         typer.echo(f"[{label} · ~{len(text) // 4:,} tokens → {use_model.split(':')[-1]}]", err=True)
-        try:
-            out = llm_mod.run(sum_prompt, stdin=text, model=use_model)
-        except Exception as e:  # model/key errors fail the run — they'd fail every input
-            _die_from(e)
+        out = llm_mod.run(sum_prompt, stdin=text, model=use_model)
         if llm_mod.last_cost:
             typer.echo(llm_mod.last_cost.note, err=True)
         return out
@@ -542,7 +529,7 @@ def sum_cmd(
         _die(f"all {len(failed)} input(s) failed")
 
 
-models_app = typer.Typer(
+models_app = _NetTyper(
     help="Hosted API models usable with -m (bare `ko models` lists them); `ko models <name>...` looks up / compares specs + HN. "
     "See also: `ko hf models` (open-weight Hugging Face repos).",
     invoke_without_command=True,
@@ -755,14 +742,10 @@ def _run_agent(
             run(prompt, model=model, resume=resume, budget=budget)
         else:
             repl(model=model, resume=resume, budget=budget)
-    except FileNotFoundError as e:
+    except FileNotFoundError:
         if not resume:
-            _die_from(e)
+            raise
         _die(f"no saved session {resume!r} — see `ko agent sessions`")
-    except typer.Exit:
-        raise
-    except Exception as e:
-        _die_from(e)
 
 
 @app.command("ai")
@@ -806,7 +789,7 @@ for _old in ("research", "repo", "tv"):  # kept so scripts and habits still work
     agent_app.command(_old, hidden=True)(_ai_alias)
 
 
-sessions_app = typer.Typer(
+sessions_app = _NetTyper(
     help="Saved agent sessions: bare = list; `summarize` = build the SQLite index.",
     invoke_without_command=True,
 )
@@ -1004,10 +987,7 @@ def tt_lists(
     as_json: bool = typer.Option(False, "--json", help="JSON instead of TSV"),
 ) -> None:
     """List your TickTick lists (TSV: id, name)."""
-    try:
-        projects = ticktick_mod.list_projects()
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    projects = ticktick_mod.list_projects()
     if not projects:
         _no_results("no lists", as_json)
     if as_json:
@@ -1028,15 +1008,10 @@ def tt_items(
 
     Open (undone) tasks only — completed ones are reachable via `ko tt search`. Due dates
     render in the ko cal timezone: 'YYYY-MM-DD' all-day, 'YYYY-MM-DD HH:MM' timed."""
-    try:
-        proj = ticktick_mod.resolve_list(list_name)
-        if not proj:
-            _die(f"no list matching {list_name!r}", as_json=as_json, code="not_found")
-        tasks = ticktick_mod.get_tasks(proj.id)
-    except typer.Exit:
-        raise
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    proj = ticktick_mod.resolve_list(list_name)
+    if not proj:
+        _die(f"no list matching {list_name!r}", as_json=as_json, code="not_found")
+    tasks = ticktick_mod.get_tasks(proj.id)
     if not tasks:
         _no_results(f"{proj.name}: no open tasks", as_json)
     if as_json:
@@ -1092,24 +1067,19 @@ def tt_add(
                 as_json=as_json,
                 code="usage",
             )
-    try:
-        proj = None
-        if list_name:
-            proj = ticktick_mod.resolve_list(list_name)
-            if not proj:
-                _die(f"no list matching {list_name!r}", as_json=as_json, code="not_found")
-        task = ticktick_mod.create_task(
-            title,
-            projectId=proj.id if proj else None,
-            content=note,
-            due=due,
-            priority=level,
-            tags=list(tag) if tag else None,
-        )
-    except typer.Exit:
-        raise
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    proj = None
+    if list_name:
+        proj = ticktick_mod.resolve_list(list_name)
+        if not proj:
+            _die(f"no list matching {list_name!r}", as_json=as_json, code="not_found")
+    task = ticktick_mod.create_task(
+        title,
+        projectId=proj.id if proj else None,
+        content=note,
+        due=due,
+        priority=level,
+        tags=list(tag) if tag else None,
+    )
     if as_json:
         _emit_json([task])
         return
@@ -1132,19 +1102,14 @@ def tt_done(
     Confirms on a TTY (`--yes` skips; pipes/agents are never prompted). Not reversible
     from here — un-complete in TickTick.
     """
-    try:
-        projects = ticktick_mod.list_projects()
-        scope = None
-        if list_name:
-            proj = ticktick_mod.resolve_list(list_name, projects)
-            if not proj:
-                _die(f"no list matching {list_name!r}", as_json=as_json, code="not_found")
-            scope = [proj.id]
-        matches = ticktick_mod.find_tasks(query, ticktick_mod.open_tasks(scope))
-    except typer.Exit:
-        raise
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    projects = ticktick_mod.list_projects()
+    scope = None
+    if list_name:
+        proj = ticktick_mod.resolve_list(list_name, projects)
+        if not proj:
+            _die(f"no list matching {list_name!r}", as_json=as_json, code="not_found")
+        scope = [proj.id]
+    matches = ticktick_mod.find_tasks(query, ticktick_mod.open_tasks(scope))
     names = {p.id: p.name for p in projects}
 
     def _list_of(task) -> str:
@@ -1167,10 +1132,7 @@ def tt_done(
     task = matches[0]
     if not yes and sys.stdin.isatty():
         typer.confirm(f"complete {task.title!r} in {_list_of(task)}?", abort=True)
-    try:
-        ticktick_mod.complete_task(task.project_id, task.id)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    ticktick_mod.complete_task(task.project_id, task.id)
     if as_json:
         _emit_json([task])
         return
@@ -1188,10 +1150,7 @@ def tt_search(
     Matches the markdown body (`content`) as well as the title. Its index trails writes by
     ~5-10s — a task you just added won't be found yet (`items`/`done` read live).
     """
-    try:
-        hits = ticktick_mod.search(query)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    hits = ticktick_mod.search(query)
     if not hits:
         _no_results(f"no tasks matching {query!r}", as_json)
     hits = hits[:n]
@@ -1203,10 +1162,6 @@ def tt_search(
 
 
 # --- publish commands ---
-
-
-def _publish_die(e: publish_mod.PublishError) -> NoReturn:
-    _die(str(e), code=e.code, fix=e.fix)
 
 
 @publish_app.command("new")
@@ -1241,10 +1196,7 @@ def publish_new(
         _die("--md / --bare / --hono are mutually exclusive (--pin implies --hono)", code="usage")
     mode = "md" if md else "bare" if bare else "hono" if hono else "static"
     folder = Path(path)
-    try:
-        written = publish_mod.scaffold(folder, title=title, mode=mode, pin=pin, name=name)
-    except publish_mod.PublishError as e:
-        _publish_die(e)
+    written = publish_mod.scaffold(folder, title=title, mode=mode, pin=pin, name=name)
     if written:
         for p in written:
             typer.echo(p)
@@ -1269,11 +1221,7 @@ def publish_preview(
 ) -> None:
     """Preview a folder locally with `wrangler dev` (http://localhost:8787). Serves over http so ES
     modules + fetch work (a `file://` open doesn't); for --hono it runs the real worker. Ctrl-C to stop."""
-    try:
-        code = publish_mod.preview(Path(path), port=port)
-    except publish_mod.PublishError as e:
-        _publish_die(e)
-    raise typer.Exit(code)
+    raise typer.Exit(publish_mod.preview(Path(path), port=port))
 
 
 @publish_app.command("up")
@@ -1295,10 +1243,7 @@ def publish_up(
     ),
 ) -> None:
     """Deploy a folder to Cloudflare. Prints the URL. Re-running overwrites the same URL."""
-    try:
-        url = publish_mod.deploy(Path(path), name=name, force=force, pin=pin)
-    except publish_mod.PublishError as e:
-        _publish_die(e)
+    url = publish_mod.deploy(Path(path), name=name, force=force, pin=pin)
     if url:
         typer.echo(url)  # stdout: the URL itself (pipeable)
         gate_pin = publish_mod.config_pin(Path(path))
@@ -1392,14 +1337,11 @@ def publish_rm(
     # registry) — otherwise `rm site` with a stray ./site dir would resolve, via the
     # generic-folder-name rule, to a DIFFERENT worker than the one named
     row = publish_mod.registry().get(str(p.resolve())) if p.is_dir() else None
-    try:
-        name = publish_mod.config_name(p) if p.is_dir() else None
-        name = name or (row or {}).get("name") or target
-        if name == target and ("/" in target or target.startswith((".", "~"))):
-            _die(f"no published folder at {target}", code="usage")
-        publish_mod.check_worker_name(name)
-    except publish_mod.PublishError as e:
-        _publish_die(e)
+    name = publish_mod.config_name(p) if p.is_dir() else None
+    name = name or (row or {}).get("name") or target
+    if name == target and ("/" in target or target.startswith((".", "~"))):
+        _die(f"no published folder at {target}", code="usage")
+    publish_mod.check_worker_name(name)
     if name != target:
         typer.echo(f"{target} → Worker {name!r}", err=True)
     url = next((r.url for r in publish_mod.published() if r.name == name), None)
@@ -1411,13 +1353,13 @@ def publish_rm(
             _die("refusing to delete without a TTY — pass --yes", code="usage")
     try:
         publish_mod.delete_worker(name)
-    except publish_mod.PublishError as e:
-        if isinstance(e, publish_mod.WorkerNotFound) and publish_mod.forget(name):
+    except publish_mod.WorkerNotFound:
+        if publish_mod.forget(name):
             typer.echo(
                 f"{name}: not on Cloudflare — removed from the local registry", err=True
             )
             return
-        _publish_die(e)
+        raise
     publish_mod.forget(name)
     typer.echo(f"deleted {what}", err=True)
 
@@ -1558,6 +1500,20 @@ def _mcp_args(arg: list[str] | None, args_json: str | None, as_json: bool) -> di
     return args
 
 
+def _mcp_target(server: str, header: list[str] | None, *, as_json: bool = False) -> dict:
+    """Parse `-H` headers and resolve a configured MCP server name or URL."""
+    try:
+        headers = mcp_client_mod.parse_headers(header)
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    try:
+        return mcp_client_mod.resolve(server, headers)
+    except mcp_client_mod.MCPNotFoundError as e:
+        _die(str(e), as_json=as_json, code="not_found")
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), as_json=as_json, code="config")
+
+
 @mcp_app.command("inspect")
 def mcp_inspect(
     server: str = typer.Argument(
@@ -1580,16 +1536,7 @@ def mcp_inspect(
     input schema. On failure it prints the server's real HTTP status + body — so a 503 'not
     configured' is clearly a server issue, not your client. Listings to stdout; banner to stderr.
     """
-    try:
-        headers = mcp_client_mod.parse_headers(header)
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="usage")
-    try:
-        spec = mcp_client_mod.resolve(server, headers)
-    except mcp_client_mod.MCPNotFoundError as e:
-        _die(str(e), as_json=as_json, code="not_found")
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="config")
+    spec = _mcp_target(server, header, as_json=as_json)
     try:
         info = mcp_client_mod.inspect(spec)
     except mcp_client_mod.MCPTestError as e:
@@ -1672,17 +1619,8 @@ def mcp_call(
 ) -> None:
     """Call one tool on an MCP server and print its result to stdout.
     Use `--arg k=str` for strings, `--arg k:=10` / `--arg flags:=true` for JSON types, or `--args-json '{...}'`."""
-    try:
-        headers = mcp_client_mod.parse_headers(header)
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="usage")
     args = _mcp_args(arg, args_json, as_json)
-    try:
-        spec = mcp_client_mod.resolve(server, headers)
-    except mcp_client_mod.MCPNotFoundError as e:
-        _die(str(e), as_json=as_json, code="not_found")
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="config")
+    spec = _mcp_target(server, header, as_json=as_json)
     try:
         out = mcp_client_mod.call(spec, tool, args)
     except mcp_client_mod.MCPTestError as e:
@@ -1711,26 +1649,123 @@ def mcp_overview(
     """
     from . import config
 
-    try:
-        headers = mcp_client_mod.parse_headers(header)
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), code="usage")
     # via the tier table + the documented env → config.toml chain; a hardcoded model
     # string here silently drifted from TIERS once already.
     mdl = model or config.setting(
         "KO_AGENT_MODEL", "agents", "model", models_mod.model_for("medium")
     )
-    try:
-        spec = mcp_client_mod.resolve(server, headers)
-    except mcp_client_mod.MCPNotFoundError as e:
-        _die(str(e), code="not_found")
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), code="config")
+    spec = _mcp_target(server, header)
     try:
         out = mcp_client_mod.overview(spec, models_mod.resolve(mdl))
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), code="overview")
     typer.echo(out)
+
+
+@mcp_app.command("auth-info")
+def mcp_auth_info(
+    server: str = typer.Argument(..., help="server name (from mcp.json) or URL"),
+    header: list[str] = typer.Option(
+        None, "--header", "-H", help="extra header 'Key: Value'; repeatable"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
+) -> None:
+    """Validate a remote server's OAuth discovery surface BEFORE connecting — the public `.well-known`
+    metadata (protected-resource + auth-server), scopes, endpoints, DCR — and flag anything malformed
+    (e.g. HTML where JSON should be). Spec-aware (RFC 9728 + RFC 8414). Exit 1 if problems are found.
+    """
+    spec = _mcp_target(server, header, as_json=as_json)
+    if spec.get("transport") != "http":
+        _die("auth-info is for remote (http) servers", as_json=as_json, code="usage")
+    info = mcp_client_mod.auth_info(spec["url"], spec.get("headers"))
+    if as_json:
+        typer.echo(json.dumps(info, default=str))
+        raise typer.Exit(1 if info.get("problems") else 0)
+    typer.echo(
+        f"MCP endpoint: HTTP {info.get('mcp_status', '?')}  (auth required: {info.get('requires_auth')})"
+    )
+    if info.get("www_authenticate"):
+        typer.echo(f"  WWW-Authenticate: {info['www_authenticate']}")
+    pr = info.get("protected_resource")
+    if pr:
+        typer.echo(f"\nProtected resource  [{info.get('protected_resource_url')}]")
+        typer.echo(f"  resource:     {pr.get('resource')}")
+        typer.echo(
+            f"  scopes:       {', '.join(pr.get('scopes_supported', [])) or '(none)'}"
+        )
+        typer.echo(f"  auth servers: {', '.join(pr.get('authorization_servers', []))}")
+    for asm in info.get("auth_servers", []):
+        typer.echo(f"\nAuth server  [{asm.get('_discovered_at')}]")
+        typer.echo(f"  issuer:       {asm.get('issuer')}")
+        typer.echo(f"  authorize:    {asm.get('authorization_endpoint')}")
+        typer.echo(f"  token:        {asm.get('token_endpoint')}")
+        typer.echo(
+            f"  registration: {asm.get('registration_endpoint') or '— (no DCR)'}"
+        )
+        typer.echo(
+            f"  scopes:       {', '.join(asm.get('scopes_supported', [])) or '(none)'}"
+        )
+        typer.echo(
+            f"  PKCE S256:    {'S256' in (asm.get('code_challenge_methods_supported') or [])}"
+        )
+    if info.get("problems"):
+        typer.echo("\nPROBLEMS:", err=True)
+        for prob in info["problems"]:
+            typer.echo(f"  ✗ {prob}", err=True)
+        raise typer.Exit(1)
+    typer.echo("\n✓ discovery surface looks well-formed", err=True)
+
+
+def _redact_server(cfg: dict) -> dict:
+    """Copy a server config with secret-bearing header/env values masked. (A URL with inline
+    userinfo/`?api_key=` isn't touched — don't put secrets in mcp.json URLs; use headers.)
+    `ko mcp inspect -H` is how you pass a real token deliberately; `servers --json` never leaks one."""
+    SECRET_KEYS = (
+        "authorization",
+        "token",
+        "api-key",
+        "apikey",
+        "key",
+        "secret",
+        "password",
+    )
+    out = dict(cfg)
+    for field in ("headers", "env"):
+        d = cfg.get(field)
+        if isinstance(d, dict):
+            out[field] = {
+                k: ("***" if any(s in k.lower() for s in SECRET_KEYS) else v)
+                for k, v in d.items()
+            }
+    return out
+
+
+@mcp_app.command("servers")
+def mcp_servers(
+    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
+) -> None:
+    """List MCP servers configured in ~/.config/ko/mcp.json (standard `mcpServers` shape).
+    TSV: name, transport, target. Use a name with `ko mcp inspect <name>` / `call <name> <tool>`."""
+    try:
+        servers = mcp_client_mod.load_servers()
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), as_json=as_json, code="config")
+    if not servers:
+        typer.echo("no servers in ~/.config/ko/mcp.json (add an `mcpServers` object)", err=True)
+        if as_json:
+            typer.echo("{}")
+        raise typer.Exit(0)
+    if as_json:
+        # load_servers() expands ${ENV} placeholders, so headers/env carry live secrets —
+        # redact them before printing to stdout (which gets piped/logged).
+        typer.echo(json.dumps({n: _redact_server(c) for n, c in servers.items()}))
+        return
+    for name, cfg in sorted(servers.items()):
+        if cfg.get("command"):
+            kind, target = "stdio", " ".join([cfg["command"], *cfg.get("args", [])])
+        else:
+            kind, target = "http", cfg.get("url", "?")
+        typer.echo(f"{name}\t{kind}\t{target}")
 
 
 @app.command("billing")
@@ -1784,10 +1819,7 @@ def usage(
     """Coding-agent subscriptions: limits used and where they're heading (all devices), plus this
     Mac's agent calls, tokens and API-price cost: today, this month, the last week; then what's
     left on the pay-as-you-go balances (AI Gateway, OpenRouter). Runs tokscale."""
-    try:
-        u = usage_mod.usage(refresh=refresh)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    u = usage_mod.usage(refresh=refresh)
     for head, why_by in (("no {} limits", u.missing_why), ("{} limits are the last reading", u.kept_why)):
         for p, why in why_by.items():
             more = f" — see `bunx {usage_mod.TOKSCALE} usage --light`" if why.startswith("unknown") else ""
@@ -1892,121 +1924,6 @@ def usage(
             typer.echo(f"  {b.provider}: {left}{cap}")
 
 
-@mcp_app.command("auth-info")
-def mcp_auth_info(
-    server: str = typer.Argument(..., help="server name (from mcp.json) or URL"),
-    header: list[str] = typer.Option(
-        None, "--header", "-H", help="extra header 'Key: Value'; repeatable"
-    ),
-    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
-) -> None:
-    """Validate a remote server's OAuth discovery surface BEFORE connecting — the public `.well-known`
-    metadata (protected-resource + auth-server), scopes, endpoints, DCR — and flag anything malformed
-    (e.g. HTML where JSON should be). Spec-aware (RFC 9728 + RFC 8414). Exit 1 if problems are found.
-    """
-    try:
-        headers = mcp_client_mod.parse_headers(header)
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="usage")
-    try:
-        spec = mcp_client_mod.resolve(server, headers)
-    except mcp_client_mod.MCPNotFoundError as e:
-        _die(str(e), as_json=as_json, code="not_found")
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="config")
-    if spec.get("transport") != "http":
-        _die("auth-info is for remote (http) servers", as_json=as_json, code="usage")
-    info = mcp_client_mod.auth_info(spec["url"], spec.get("headers"))
-    if as_json:
-        typer.echo(json.dumps(info, default=str))
-        raise typer.Exit(1 if info.get("problems") else 0)
-    typer.echo(
-        f"MCP endpoint: HTTP {info.get('mcp_status', '?')}  (auth required: {info.get('requires_auth')})"
-    )
-    if info.get("www_authenticate"):
-        typer.echo(f"  WWW-Authenticate: {info['www_authenticate']}")
-    pr = info.get("protected_resource")
-    if pr:
-        typer.echo(f"\nProtected resource  [{info.get('protected_resource_url')}]")
-        typer.echo(f"  resource:     {pr.get('resource')}")
-        typer.echo(
-            f"  scopes:       {', '.join(pr.get('scopes_supported', [])) or '(none)'}"
-        )
-        typer.echo(f"  auth servers: {', '.join(pr.get('authorization_servers', []))}")
-    for asm in info.get("auth_servers", []):
-        typer.echo(f"\nAuth server  [{asm.get('_discovered_at')}]")
-        typer.echo(f"  issuer:       {asm.get('issuer')}")
-        typer.echo(f"  authorize:    {asm.get('authorization_endpoint')}")
-        typer.echo(f"  token:        {asm.get('token_endpoint')}")
-        typer.echo(
-            f"  registration: {asm.get('registration_endpoint') or '— (no DCR)'}"
-        )
-        typer.echo(
-            f"  scopes:       {', '.join(asm.get('scopes_supported', [])) or '(none)'}"
-        )
-        typer.echo(
-            f"  PKCE S256:    {'S256' in (asm.get('code_challenge_methods_supported') or [])}"
-        )
-    if info.get("problems"):
-        typer.echo("\nPROBLEMS:", err=True)
-        for prob in info["problems"]:
-            typer.echo(f"  ✗ {prob}", err=True)
-        raise typer.Exit(1)
-    typer.echo("\n✓ discovery surface looks well-formed", err=True)
-
-
-def _redact_server(cfg: dict) -> dict:
-    """Copy a server config with secret-bearing header/env values masked. (A URL with inline
-    userinfo/`?api_key=` isn't touched — don't put secrets in mcp.json URLs; use headers.)
-    `ko mcp inspect -H` is how you pass a real token deliberately; `servers --json` never leaks one."""
-    SECRET_KEYS = (
-        "authorization",
-        "token",
-        "api-key",
-        "apikey",
-        "key",
-        "secret",
-        "password",
-    )
-    out = dict(cfg)
-    for field in ("headers", "env"):
-        d = cfg.get(field)
-        if isinstance(d, dict):
-            out[field] = {
-                k: ("***" if any(s in k.lower() for s in SECRET_KEYS) else v)
-                for k, v in d.items()
-            }
-    return out
-
-
-@mcp_app.command("servers")
-def mcp_servers(
-    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
-) -> None:
-    """List MCP servers configured in ~/.config/ko/mcp.json (standard `mcpServers` shape).
-    TSV: name, transport, target. Use a name with `ko mcp inspect <name>` / `call <name> <tool>`."""
-    try:
-        servers = mcp_client_mod.load_servers()
-    except mcp_client_mod.MCPTestError as e:
-        _die(str(e), as_json=as_json, code="config")
-    if not servers:
-        typer.echo("no servers in ~/.config/ko/mcp.json (add an `mcpServers` object)", err=True)
-        if as_json:
-            typer.echo("{}")
-        raise typer.Exit(0)
-    if as_json:
-        # load_servers() expands ${ENV} placeholders, so headers/env carry live secrets —
-        # redact them before printing to stdout (which gets piped/logged).
-        typer.echo(json.dumps({n: _redact_server(c) for n, c in servers.items()}))
-        return
-    for name, cfg in sorted(servers.items()):
-        if cfg.get("command"):
-            kind, target = "stdio", " ".join([cfg["command"], *cfg.get("args", [])])
-        else:
-            kind, target = "http", cfg.get("url", "?")
-        typer.echo(f"{name}\t{kind}\t{target}")
-
-
 # --- brief command (root-level) ---
 
 
@@ -2032,10 +1949,7 @@ def brief_cmd(
 
     Sends calendar and email content to the configured LLM. Use --raw for a local-only view.
     """
-    try:
-        sections = brief_mod.gather()
-    except Exception as e:  # a missing key: each source's own failure is already a note
-        _die_from(e)
+    sections = brief_mod.gather()
 
     if raw:
         typer.echo(brief_mod.render_raw(sections))
@@ -2057,10 +1971,7 @@ def brief_cmd(
 
     content = brief_mod.render_raw(sections)
     typer.echo("[gathering brief…]", err=True)
-    try:
-        result = llm_mod.run(brief_mod.BRIEF_SYSTEM, stdin=content, model=model)
-    except Exception as e:
-        _die_from(e)
+    result = llm_mod.run(brief_mod.BRIEF_SYSTEM, stdin=content, model=model)
     typer.echo(result)
     if llm_mod.last_cost:
         typer.echo(llm_mod.last_cost.note, err=True)

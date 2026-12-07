@@ -17,6 +17,7 @@ from ._cli_shared import (  # noqa: F401 — re-exported for tests
     _die,
     _die_from,
     _fmt_day,
+    _NetTyper,
     _no_results,
     _reject_group_flags,
     _tsv_cell,
@@ -73,7 +74,7 @@ def _startup(
 
 # --- refs: reference-repo folder manager ---
 
-refs_app = typer.Typer(
+refs_app = _NetTyper(
     help="Manage the ~/code/refs folder of read-only reference repos. Bare `ko refs` = pull "
     "all clones (parallel, --ff-only). Also: setup (bootstrap the baked-in set), add <url>, list.",
     invoke_without_command=True,

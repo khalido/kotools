@@ -55,13 +55,12 @@ _URL_RE = re.compile(
 _BARE_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 
 
-class YtError(RuntimeError):
+class YtError(config.KoError):
     """Transcript not available or video inaccessible. `code` is what a caller branches on
     (`--json` errors carry it): ip_blocked, no_captions, private, not_found, quota, network, error."""
 
     def __init__(self, msg: str, code: str = "error"):
-        super().__init__(msg)
-        self.code = code
+        super().__init__(msg, code=code)
 
 
 # youtube-transcript-api exception class → YtError code

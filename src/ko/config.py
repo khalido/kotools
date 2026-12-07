@@ -16,9 +16,18 @@ import os
 import tomllib
 from functools import lru_cache
 
-from ko.dirs import config_dir, state_file
+from ko.dirs import config_dir, state_file, write_atomic
 
 _from_config: set[str] = set()
+DEFAULT_TZ = "Australia/Sydney"
+
+
+class KoError(RuntimeError):
+    """A domain error carrying its AGENTS.md `code` and optional one-command `fix`."""
+
+    def __init__(self, msg: str, code: str = "error", fix: str | None = None):
+        super().__init__(msg)
+        self.msg, self.code, self.fix = msg, code, fix
 
 
 class ConfigError(RuntimeError):
@@ -152,4 +161,9 @@ def local_set(section: str, key: str, value) -> None:
             data.pop(section)
     else:
         sec[key] = value
-    _settings_path().write_text(json.dumps(data, indent=2) + "\n")
+    write_atomic(_settings_path(), json.dumps(data, indent=2) + "\n")
+
+
+def cal_tz() -> str:
+    """Configured calendar timezone (`[cal] timezone` in config.toml), else ko's default."""
+    return get("cal", "timezone") or DEFAULT_TZ

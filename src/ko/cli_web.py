@@ -9,15 +9,14 @@ from pathlib import Path
 
 import typer
 
-from . import config
 from ._cli_shared import (
     _BUGS,
     _big,
     _die,
-    _die_from,
     _emit_json,
     _fmt_day,
     _link,
+    _NetTyper,
     _no_results,
     _table,
     _tsv_cell,
@@ -43,28 +42,28 @@ yt_mod = lazy("yt")
 
 # --- sub-apps ---
 
-arxiv_app = typer.Typer(
+arxiv_app = _NetTyper(
     help="arXiv preprint search + paper → markdown (no auth). "
     "See also: `ko hf` (trending AI papers + models), `ko papers` (cross-publisher + citations).",
     no_args_is_help=True,
 )
 app.add_typer(arxiv_app, name="arxiv")
 
-exa_app = typer.Typer(
+exa_app = _NetTyper(
     help="exa semantic web search + URL → markdown (EXA_API_KEY required). "
     "`search` --summary/--long/--type/--category/--max-age-hours; `ko prompt exa` for the guide.",
     no_args_is_help=True,
 )
 app.add_typer(exa_app, name="exa")
 
-hf_app = typer.Typer(
+hf_app = _NetTyper(
     help="Hugging Face papers (daily/weekly/monthly feed, search, metadata, markdown) + open-weight models (no auth). "
     "Bare `ko hf` = `top`; `ko hf <arxiv-id>` = `info`. "
     "See also: `ko arxiv` (all preprints), `ko papers` (OpenAlex/S2 citations), `ko models` (hosted API models).",
 )
 app.add_typer(hf_app, name="hf")
 
-polymarket_app = typer.Typer(
+polymarket_app = _NetTyper(
     help="Prediction-market odds from Polymarket (no key).\n\n"
     "ko polymarket — what's trading now\n\n"
     "ko polymarket australia election — search: keywords, not questions\n\n"
@@ -75,13 +74,13 @@ polymarket_app = typer.Typer(
 app.add_typer(polymarket_app, name="polymarket")
 app.add_typer(polymarket_app, name="odds", hidden=True)  # the job's name; `polymarket` carries the help
 
-hn_app = typer.Typer(
+hn_app = _NetTyper(
     help="Hacker News top stories, search (stories + comments), and discussions via Algolia (no auth). "
     "Bare `ko hn` = `top`; `ko hn <id|url>` = `item`.",
 )
 app.add_typer(hn_app, name="hn")
 
-papers_app = typer.Typer(
+papers_app = _NetTyper(
     help="Cross-publisher paper search + citation graph via OpenAlex (no auth; "
     "S2_API_KEY adds tldr/similar). Takes DOIs, arxiv ids, or OpenAlex W-ids. "
     "See also: `ko hf` (daily AI papers), `ko arxiv` (raw arXiv search/markdown).",
@@ -93,19 +92,19 @@ _ENGINE_HELP = (
     "OCR engine: a gateway vision model id (`llm` = the default, DeepSeek v4.1 Flash; paid) | "
     "vision (Apple, free) | tesseract; else `\\[ocr] engine`"
 )
-ocr_app = typer.Typer(help="OCR server for liteparse (`ko doc` starts its own when none is up).", no_args_is_help=True)
+ocr_app = _NetTyper(help="OCR server for liteparse (`ko doc` starts its own when none is up).", no_args_is_help=True)
 app.add_typer(ocr_app, name="ocr")
 
-pkg_app = typer.Typer(help="npm/PyPI packages: `ko pkg <name>...` (or `info`) (no key).")
+pkg_app = _NetTyper(help="npm/PyPI packages: `ko pkg <name>...` (or `info`) (no key).")
 app.add_typer(pkg_app, name="pkg")
 
-x_app = typer.Typer(
+x_app = _NetTyper(
     help="X (Twitter) posts via the official XDK (X_BEARER_TOKEN required, paid tier for reads).",
     no_args_is_help=True,
 )
 app.add_typer(x_app, name="x")
 
-yt_app = typer.Typer(
+yt_app = _NetTyper(
     help="YouTube: transcripts (no auth) and video/channel metadata (GOOGLE_CLOUD_API_KEY). "
     "`ko yt <url>` is the transcript.",
     no_args_is_help=True,
@@ -143,10 +142,7 @@ def arxiv_search(
     q = " ".join(query).strip()
     if not q:
         _die("query cannot be empty", as_json=as_json, code="usage")
-    try:
-        results = arxiv_mod.search(q, max_results=n, recent=recent, since_months=since)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = arxiv_mod.search(q, max_results=n, recent=recent, since_months=since)
     if not results:
         _no_results(f"No results for '{q}'.", as_json)
     if as_json:
@@ -175,11 +171,7 @@ def arxiv_fetch(
     ),
 ) -> None:
     """Fetch a paper as markdown (via arxiv2md)."""
-    try:
-        content = arxiv_mod.fetch(arxiv_id)
-    except Exception as e:
-        _die_from(e)
-    _write_doc(content, out)
+    _write_doc(arxiv_mod.fetch(arxiv_id), out)
 
 
 # --- exa helpers ---
@@ -298,24 +290,21 @@ def exa_search(
             as_json=as_json,
             code="usage",
         )
-    try:
-        results = exa_mod.search(
-            query,
-            n=n,
-            include_domains=_parse_domains(domains),
-            exclude_domains=_parse_domains(exclude),
-            since_months=since,
-            start_published_date=start_date,
-            end_published_date=end_date,
-            type=search_type,
-            category=category,
-            max_age_hours=max_age_hours,
-            with_text=long,
-            with_highlights=not (no_text or summary or long),
-            with_summary=summary and not no_text,
-        )
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = exa_mod.search(
+        query,
+        n=n,
+        include_domains=_parse_domains(domains),
+        exclude_domains=_parse_domains(exclude),
+        since_months=since,
+        start_published_date=start_date,
+        end_published_date=end_date,
+        type=search_type,
+        category=category,
+        max_age_hours=max_age_hours,
+        with_text=long,
+        with_highlights=not (no_text or summary or long),
+        with_summary=summary and not no_text,
+    )
     if note := exa_mod.cost_note():
         typer.echo(note, err=True)
     for notice in exa_mod.last_notices:
@@ -336,10 +325,7 @@ def exa_get(
     ),
 ) -> None:
     """Fetch clean markdown for known URLs. Prints concatenated markdown to stdout by default."""
-    try:
-        result = exa_mod.get_contents(urls)
-    except Exception as e:
-        _die_from(e)
+    result = exa_mod.get_contents(urls)
     if note := exa_mod.cost_note():
         typer.echo(note, err=True)
     # A URL can come back present-but-empty (Exa returns HTTP 200 with a per-URL status even
@@ -422,10 +408,7 @@ def hf_top(
         date, week, month = hf_mod.normalize_period(date=date, week=week, month=month)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    try:
-        papers = hf_mod.top(n=n, date=date, week=week, month=month)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    papers = hf_mod.top(n=n, date=date, week=week, month=month)
     if not papers:
         period = date or week or month or "latest"
         _no_results(f"No Hugging Face papers for {period}.", as_json)
@@ -443,10 +426,7 @@ def hf_search(
     q = " ".join(query).strip()
     if not q:
         _die("query cannot be empty", as_json=as_json, code="usage")
-    try:
-        results = hf_mod.search(q, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = hf_mod.search(q, n=n)
     if not results:
         _no_results(f"No results for '{q}'.", as_json)
     _echo_papers(results, as_json, long)
@@ -462,10 +442,7 @@ def hf_info(
         pid = hf_mod.paper_id(ref)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    try:
-        p = hf_mod.info(pid)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    p = hf_mod.info(pid)
     if as_json:
         typer.echo(json.dumps({**asdict(p), "hf_url": p.hf_url}, default=str))
         return
@@ -501,11 +478,7 @@ def hf_get(
         pid = hf_mod.paper_id(ref)
     except ValueError as e:
         _die(str(e), code="usage")
-    try:
-        content = hf_mod.get(pid)
-    except Exception as e:
-        _die_from(e)
-    _write_doc(content, out)
+    _write_doc(hf_mod.get(pid), out)
 
 
 @hf_app.command("models")
@@ -533,10 +506,7 @@ def hf_models(
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
     q = " ".join(query or []).strip()
-    try:
-        results = hf_mod.models(query=q, n=n, sort=sort, author=author, task=task, library=library)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = hf_mod.models(query=q, n=n, sort=sort, author=author, task=task, library=library)
     if not results:
         what = f" for '{q}'" if q else ""
         _no_results(f"No Hugging Face models{what}.", as_json)
@@ -588,10 +558,7 @@ def papers_search(
     q = " ".join(query).strip()
     if not q:
         _die("query cannot be empty", as_json=as_json, code="usage")
-    try:
-        results = papers_mod.search(q, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = papers_mod.search(q, n=n)
     if not results:
         _no_results(f"No results for '{q}'.", as_json)
     _echo_works(results, as_json)
@@ -612,10 +579,7 @@ def papers_get(
 ) -> None:
     """One paper: full text if an open-access copy exists, else a metadata card
     (title, authors, journal, tldr, abstract). Paywalled ≠ error — the card is the answer."""
-    try:
-        w = papers_mod.get(ref)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    w = papers_mod.get(ref)
     if as_json:
         _emit_json(w)
         return
@@ -647,10 +611,7 @@ def papers_cites(
     """Papers citing this one, most-cited first — 'who built on it?'
     Tip: a famous arXiv paper may be merged into its published record and lose its standalone
     DOI — if an arxiv id 404s, use the journal DOI, or `ko papers search "<title>"` → W-id."""
-    try:
-        results = papers_mod.cites(ref, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = papers_mod.cites(ref, n=n)
     if not results:
         _no_results(f"No citing works for {ref}.", as_json)
     _echo_works(results, as_json)
@@ -663,10 +624,7 @@ def papers_refs(
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """This paper's references, most-cited first — 'what does it build on?'"""
-    try:
-        results = papers_mod.refs(ref, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = papers_mod.refs(ref, n=n)
     if not results:
         _no_results(f"No resolvable references for {ref}.", as_json)
     _echo_works(results, as_json)
@@ -679,10 +637,7 @@ def papers_similar(
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
     """Related papers via Semantic Scholar recommendations (needs S2_API_KEY, free)."""
-    try:
-        results = papers_mod.similar(ref, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    results = papers_mod.similar(ref, n=n)
     if not results:
         _no_results(f"No recommendations for {ref}.", as_json)
     _echo_works(results, as_json)
@@ -725,10 +680,7 @@ def hn_top(
     days_src = ctx.get_parameter_source("days")
     if now and days_src is not None and days_src.name == "COMMANDLINE":
         _die("--now and --days are mutually exclusive", as_json=as_json, code="usage")
-    try:
-        stories = hn_mod.front_page(n=n) if now else hn_mod.top(n=n, days=days)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    stories = hn_mod.front_page(n=n) if now else hn_mod.top(n=n, days=days)
     if not stories:
         _no_results("No Hacker News stories returned.", as_json)
     _echo_stories(stories, as_json)
@@ -789,29 +741,26 @@ def hn_search(
         _die("--min-comments applies to stories, not --comments", as_json=as_json, code="usage")
     eff_years = hn_mod.DEFAULT_YEARS if years is None else years
     tag = "show_hn" if show else "ask_hn" if ask else None
-    try:
-        if comments:
-            hits = hn_mod.search_comments(q, n=n, years=eff_years, days=days, by_date=new)
-            if not hits:
-                window = (
-                    f" in the last {days} day(s)"
-                    if days is not None
-                    else ("" if not eff_years else f" in the last {eff_years} year(s) (use -y 0 for all time)")
-                )
-                _no_results(f"No comments for '{q}'{window}.", as_json)
-            _echo_comment_hits(hits, as_json)
-            return
-        results = hn_mod.search(
-            q,
-            n=n,
-            years=eff_years,
-            by_date=new,
-            min_comments=min_comments,
-            days=days,
-            tag=tag,
-        )
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    if comments:
+        hits = hn_mod.search_comments(q, n=n, years=eff_years, days=days, by_date=new)
+        if not hits:
+            window = (
+                f" in the last {days} day(s)"
+                if days is not None
+                else ("" if not eff_years else f" in the last {eff_years} year(s) (use -y 0 for all time)")
+            )
+            _no_results(f"No comments for '{q}'{window}.", as_json)
+        _echo_comment_hits(hits, as_json)
+        return
+    results = hn_mod.search(
+        q,
+        n=n,
+        years=eff_years,
+        by_date=new,
+        min_comments=min_comments,
+        days=days,
+        tag=tag,
+    )
     if not results:
         all_time = (days is None and not eff_years) or hn_mod._is_url(q)
         window = (
@@ -843,10 +792,7 @@ def hn_item(
         parsed_id = hn_mod.parse_item_id(item_id)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    try:
-        story, comments = hn_mod.item(parsed_id, max_comments=n, max_depth=depth)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    story, comments = hn_mod.item(parsed_id, max_comments=n, max_depth=depth)
     if as_json:
         typer.echo(
             json.dumps(
@@ -919,16 +865,13 @@ def doc(
     it. A .docx reads directly as markdown (no pages); `--pages`/`--json` lay it out via
     LibreOffice instead. OCR only for pages with no text layer (`-e`). Shortcut: `ko <file>`."""
     if describe and not deep:
-        _die("--describe needs --deep", code="usage")
+        _die("--describe needs --deep", as_json=as_json, code="usage")
     if deep:
         if as_json or md:
-            _die("--deep already writes markdown; drop --json/--md", code="usage")
+            _die("--deep already writes markdown; drop --json/--md", as_json=as_json, code="usage")
         assets = out.with_name(out.stem + "_assets") if out else None
         typer.echo(f"docling: converting {file.name} (first run downloads ~1 GB of models)…", err=True)
-        try:
-            parsed, figures = doc_mod.deep(file, pages=pages, assets_dir=assets, describe=describe)
-        except Exception as e:
-            _die_from(e)
+        parsed, figures = doc_mod.deep(file, pages=pages, assets_dir=assets, describe=describe)
         _write_doc(doc_mod.marked(parsed), out)
         if figures and assets:
             kept = len(list(assets.glob("*.png")))
@@ -937,10 +880,7 @@ def doc(
             typer.echo(f"{figures} figure(s) left as placeholders — pass -o to save them", err=True)
         return
     if file.suffix.lower() == ".docx" and pages is None and not as_json:
-        try:
-            head, body = doc_mod.docx_markdown(file)
-        except Exception as e:
-            _die_from(e)
+        head, body = doc_mod.docx_markdown(file)
         _write_doc(f"{head}\n\n{body}", out)
         return
     try:
@@ -948,11 +888,7 @@ def doc(
     except doc_mod.SpendLimit as e:
         fix = "--yes spends it, -e vision reads it for free on a Mac, --no-ocr keeps text layers only."
         _die(f"{file.name}: {e.facts} {fix}", as_json=as_json, code="usage")
-    except Exception as e:
-        _die_from(e, as_json=as_json)
     if as_json:
-        import json
-
         text = json.dumps([{"page": p.num, "label": p.label, "text": p.text} for p in parsed.pages])
     else:
         text = doc_mod.marked(parsed)
@@ -970,10 +906,7 @@ def ocr_serve(
     name = ocr.engine(engine)
     if name == "tesseract":
         _die("tesseract runs inside liteparse; it has no server", code="usage")
-    try:
-        read = ocr.reader(name)
-    except Exception as e:  # a missing key, no swiftc, not macOS
-        _die_from(e)
+    read = ocr.reader(name)
     try:
         srv = ocr.server(name, port=port, read=read)
     except OSError as e:
@@ -1040,8 +973,6 @@ def pdf(
         _die(str(e), code="usage")
     except FileNotFoundError as e:
         _die(f"{e.filename}: no such file")
-    except (OSError, RuntimeError) as e:
-        _die_from(e)
     # The ops script's recurring bug: forgetting --brand shipped a PDF footed
     # "yourbrand.dev". Only worth saying when the document actually shows the brand.
     # `--brand ""` is an explicit "render unbranded" — warning about a choice you just made is noise.
@@ -1105,20 +1036,14 @@ def x_search(
     `--list ai` scopes to a list; `ko x search "claude code" --list ai --days 90`."""
     q = query
     if scope_list:
-        try:
-            lid = x_mod._resolve_list(scope_list, x_mod._default_handle())
-        except Exception as e:
-            _die_from(e, as_json=as_json)
+        lid = x_mod._resolve_list(scope_list, x_mod._default_handle())
         q = f"{query} list:{lid}"
     if days > 7:
         note = f"full-archive search, {days}d back — costs credits per read"
         if top:
             note += "; --top ignored (relevancy is recent-index only)"
         typer.echo(f"[{note}]", err=True)
-    try:
-        posts = x_mod.search(q, n=n, days=days, top=top)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    posts = x_mod.search(q, n=n, days=days, top=top)
     if not posts:
         _no_results(f"No posts for '{query}' in the last {days} days.", as_json)
     _echo_posts(posts, as_json)
@@ -1139,10 +1064,7 @@ def x_list(
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Recent posts from an X list, newest first. By your list name, a list id, or a list URL."""
-    try:
-        posts = x_mod.list_posts(name, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    posts = x_mod.list_posts(name, n=n)
     if not posts:
         _no_results(f"No recent posts in list '{name}'.", as_json)
     _echo_posts(posts, as_json)
@@ -1162,10 +1084,7 @@ def x_user(
 ) -> None:
     """Recent posts from one user's timeline, newest first (their tweets + retweets).
     Goes back further than search's ~7-day window. `ko x user bcherny`."""
-    try:
-        posts = x_mod.user_posts(handle, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    posts = x_mod.user_posts(handle, n=n)
     if not posts:
         _no_results(f"No recent posts for {handle!r}.", as_json)
     _echo_posts(posts, as_json)
@@ -1177,10 +1096,7 @@ def x_lists(
 ) -> None:
     """Your X lists, biggest first. TSV: id, name, members, description.
     (Shows lists you own; lists you only *follow* need a higher API tier.)"""
-    try:
-        lists = x_mod.my_lists()
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    lists = x_mod.my_lists()
     if not lists:
         _no_results("no lists found (or your API tier can't read them)", as_json)
     lists = sorted(lists, key=lambda lst: lst.member_count, reverse=True)
@@ -1355,10 +1271,7 @@ def tv(
         # via _die so --json gets the {error, code} object AGENTS.md promises
         _die("--tv and --movie are mutually exclusive", as_json=as_json, code="usage")
     kind = "tv" if tv else "movie" if movie else None
-    try:
-        top, rest = tmdb_mod.lookup(query, kind=kind, year=year, country=country)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    top, rest = tmdb_mod.lookup(query, kind=kind, year=year, country=country)
     if top is None:
         if as_json:  # keep the {top, matches} shape valid for a downstream parser
             typer.echo(json.dumps({"top": None, "matches": []} | ({"reviews": []} if reviews else {})))
@@ -1366,10 +1279,7 @@ def tv(
         raise typer.Exit(0)
     critics = []
     if reviews:
-        try:
-            critics = tmdb_mod.reviews(top)
-        except Exception as e:
-            _die_from(e, as_json=as_json)
+        critics = tmdb_mod.reviews(top)
         if note := exa_mod.cost_note():
             typer.echo(note, err=True)
     if as_json:
@@ -1408,10 +1318,7 @@ def movie(
     if now:
         if query or reviews:
             _die("--now lists what's in cinemas: no title and no -r with it", as_json=as_json, code="usage")
-        try:
-            films = tmdb_mod.now_playing(country, n=n or 20)
-        except Exception as e:
-            _die_from(e, as_json=as_json)
+        films = tmdb_mod.now_playing(country, n=n or 20)
         if not films:
             _no_results(f"nothing listed as now playing in {country}", as_json)
         if as_json:
@@ -1457,10 +1364,7 @@ def book(
             if isinstance(e, _BUGS):
                 raise
             typer.echo(f"[Open Library description unavailable ({e})]", err=True)
-    try:
-        hits = book_mod.reviews(query, found, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    hits = book_mod.reviews(query, found, n=n)
     if note := exa_mod.cost_note():
         typer.echo(note, err=True)
     if as_json:
@@ -1545,10 +1449,7 @@ def flight(
         on = flight_mod.parse_date(args[1], datetime.now().date()) if len(args) == 2 else None
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    try:
-        f = flight_mod.lookup(args[0], on)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    f = flight_mod.lookup(args[0], on)
     if f is None:
         when = f"on {on}" if on else "between yesterday and tomorrow"
         _no_results(f"No {args[0].upper()} {when} (OAG).", as_json)
@@ -1594,10 +1495,7 @@ def yt_transcript(
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
     if condense:
-        try:
-            c = yt_mod.condense(vid, model=model, refresh=refresh)
-        except Exception as e:
-            _die_from(e, as_json=as_json)
+        c = yt_mod.condense(vid, model=model, refresh=refresh)
         _say_condensed(c)
         typer.echo(json.dumps(asdict(c), ensure_ascii=False) if as_json else c.text)
         return
@@ -1635,8 +1533,6 @@ def yt_info(
         videos, missing = yt_mod.infos(urls)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    except (yt_mod.YtError, config.MissingKeyError) as e:
-        _die(str(e), as_json=as_json, code=getattr(e, "code", "config"))
     out = []
     for v in videos:
         row = asdict(v) | {"url": v.url, "transcript": yt_mod.transcript_status(v.id, full=full)}
@@ -1682,8 +1578,6 @@ def yt_channel(
         ch = yt_mod.channel(ref, last, since, shorts=shorts)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    except (yt_mod.YtError, config.MissingKeyError) as e:
-        _die(str(e), as_json=as_json, code=getattr(e, "code", "config"))
     if ch.hidden:
         typer.echo(f"[{ch.title}: skipped {ch.hidden} private, deleted or not-yet-live uploads]", err=True)
     if ch.shorts_skipped:
@@ -1876,11 +1770,7 @@ _PM_JSON = typer.Option(False, "--json", help="emit JSON instead of text")
 @polymarket_app.command("top")
 def polymarket_top(n: int = _PM_N, as_json: bool = _PM_JSON) -> None:
     """What's trading now: active events by 24-hour volume."""
-    try:
-        events = polymarket_mod.top(n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
-    _echo_events(events, as_json)
+    _echo_events(polymarket_mod.top(n=n), as_json)
 
 
 @polymarket_app.command("search")
@@ -1891,10 +1781,7 @@ def polymarket_search(
 ) -> None:
     """Active markets matching keywords, with each outcome's probability."""
     q = " ".join(query)
-    try:
-        events = polymarket_mod.search(q, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    events = polymarket_mod.search(q, n=n)
     if not events:
         _no_results(f"No active markets for '{q}'. Try fewer, plainer keywords, or `ko polymarket tags <word>`.", as_json)
     _echo_events(events, as_json)
@@ -1906,14 +1793,11 @@ def polymarket_tags(
     as_json: bool = _PM_JSON,
 ) -> None:
     """Tag names containing a word, to pass to `topic` (some have no open markets now)."""
-    try:
-        found = polymarket_mod.tags(word)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    found = polymarket_mod.tags(word)
     if not found:
         _no_results(f"No Polymarket tag contains '{word}'.", as_json)
     if as_json:
-        _emit_json([asdict(t) for t in found])
+        _emit_json(found)
         return
     for t in found:
         typer.echo(f"{t.slug}\t{t.label}")
@@ -1926,10 +1810,7 @@ def polymarket_topic(
     as_json: bool = _PM_JSON,
 ) -> None:
     """Every open event carrying all the tags, biggest first: `topic australia elections`."""
-    try:
-        events = polymarket_mod.topic(tags, n=n)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
+    events = polymarket_mod.topic(tags, n=n)
     if not events:
         _no_results(f"No active events tagged {' + '.join(tags)}. Check names with `ko polymarket tags <word>`.", as_json)
     _echo_events(events, as_json)
@@ -1941,8 +1822,4 @@ def polymarket_show(
     as_json: bool = _PM_JSON,
 ) -> None:
     """One event with every open market and its probability."""
-    try:
-        ev = polymarket_mod.event(ref)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
-    _echo_events([ev], as_json, per_event=None)
+    _echo_events([polymarket_mod.event(ref)], as_json, per_event=None)

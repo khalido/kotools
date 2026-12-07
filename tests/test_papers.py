@@ -194,3 +194,24 @@ def test_cites_wid_fetches_work_to_validate(monkeypatch):
         papers.cites("W99999999")
     # The existence-check fetch must have been attempted
     assert any("W99999999" in p for p in fetched)
+
+
+def test_papers_404_raises_lookup_error_and_cli_not_found(monkeypatch):
+    """OpenAlex 404 maps to LookupError so `ko papers get --json` gets `code: "not_found"`."""
+    import json
+
+    import httpx2 as httpx
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    def fake_get(url, **kw):
+        return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    with pytest.raises(LookupError, match="OpenAlex has no record"):
+        papers.get("10.1234/missing")
+
+    r = CliRunner().invoke(app, ["papers", "get", "10.1234/missing", "--json"])
+    assert r.exit_code == 1
+    assert json.loads(r.stderr)["code"] == "not_found"

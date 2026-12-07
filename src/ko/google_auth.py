@@ -96,13 +96,14 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-class AuthError(RuntimeError):
+class AuthError(config.KoError):
     """No usable Google credential. `fix` is the command that resolves it, when there is one —
     `--json` errors carry it as a field so an agent needn't parse it out of the prose."""
 
     def __init__(self, msg: str, fix: str | None = None):
-        super().__init__(f"{msg} — run `{fix}`" if fix else msg)
-        self.msg, self.fix = msg, fix
+        super().__init__(msg, code="auth", fix=fix)
+        # Preserve the "msg — run `fix`" string form for direct Python callers and tests.
+        RuntimeError.__init__(self, f"{msg} — run `{fix}`" if fix else msg)
 
 
 def _write_secret(path: Path, text: str) -> None:
@@ -258,6 +259,34 @@ class GoogleNotFound(GoogleError):
 
 class GooglePermissionDenied(GoogleError):
     pass
+
+
+def error_details(payload: bytes | str | dict | None, fallback: str = "") -> tuple[str, list[str]]:
+    """Extract `(message, reasons)` from a Google REST error JSON payload (HttpError or Response)."""
+    if isinstance(payload, bytes):
+        text = payload.decode("utf-8", "replace")
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return ((fallback or text).strip()[:300], [])
+    elif isinstance(payload, str):
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            return ((payload or fallback).strip()[:300], [])
+    elif isinstance(payload, dict):
+        data = payload
+    else:
+        return (fallback.strip()[:300], [])
+    err = data.get("error", {}) if isinstance(data, dict) else {}
+    if not isinstance(err, dict):
+        return (str(err), [])
+    msg = err.get("message") or fallback or ""
+    reasons = [d.get("reason", "") for d in err.get("details") or [] if isinstance(d, dict)]
+    for item in err.get("errors") or []:
+        if isinstance(item, dict) and item.get("reason"):
+            reasons.append(item["reason"])
+    return msg, reasons
 
 
 def raise_for_status(e: HttpError, context: str, *, not_found, permission, hint: str) -> NoReturn:

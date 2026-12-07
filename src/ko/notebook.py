@@ -224,18 +224,13 @@ def _session(*, readonly: bool, account: str | None = None, max_refresh_attempts
 
 
 def _error_details(resp: requests.Response) -> tuple[str, list[str]]:
+    from ko.google_auth import error_details
+
     try:
-        err = resp.json().get("error", {})
+        data = resp.json()
     except (ValueError, AttributeError):
-        return ((resp.text or resp.reason or "").strip()[:300], [])
-    if not isinstance(err, dict):
-        return (str(err), [])
-    msg = err.get("message") or resp.reason or ""
-    reasons = [d.get("reason", "") for d in err.get("details") or [] if isinstance(d, dict)]
-    for item in err.get("errors") or []:
-        if isinstance(item, dict) and item.get("reason"):
-            reasons.append(item["reason"])
-    return msg, reasons
+        data = resp.text or ""
+    return error_details(data, fallback=resp.reason or "")
 
 
 def _raise_for_response(resp: requests.Response, context: str, acct: str) -> NoReturn:

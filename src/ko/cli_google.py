@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import re
@@ -19,6 +18,7 @@ from ._cli_shared import (
     _die,
     _emit_json,
     _fmt_day,
+    _NetTyper,
     _no_results,
     _reject_group_flags,
     _tsv_cell,
@@ -77,26 +77,11 @@ def _google_errors(as_json: bool = False):
         raise
 
 
-class _GoogleTyper(typer.Typer):
+class _GoogleTyper(_NetTyper):
     """A Typer whose commands and callbacks all run inside `_google_errors` (honouring the
     command's own `--json`)."""
 
-    @staticmethod
-    def _netted(fn):
-        @functools.wraps(fn)
-        def run(*args, **kwargs):
-            with _google_errors(bool(kwargs.get("as_json"))):
-                return fn(*args, **kwargs)
-
-        return run
-
-    def command(self, *args, **kwargs):
-        register = super().command(*args, **kwargs)
-        return lambda fn: register(self._netted(fn))
-
-    def callback(self, *args, **kwargs):
-        register = super().callback(*args, **kwargs)
-        return lambda fn: register(self._netted(fn))
+    _error_net = staticmethod(_google_errors)
 
 
 # --- sub-apps ---
@@ -437,8 +422,7 @@ def gsheets_get(
     range. TSV by default; --json for a 2D array. Rows are padded to a rectangle, so a short row
     never shifts columns under `cut -f` / JSON indexing."""
     if raw and formula:
-        typer.echo("--raw and --formula are mutually exclusive", err=True)
-        raise typer.Exit(2)
+        _die("--raw and --formula are mutually exclusive", as_json=as_json, code="usage")
     render = "UNFORMATTED_VALUE" if raw else "FORMULA" if formula else "FORMATTED_VALUE"
     sid = gsheets_mod.resolve_sheet(spreadsheet_id)
     if range_name is None:  # no range -> the first tab's used range (one metadata call)
@@ -552,7 +536,7 @@ def gsheets_alias(
         typer.echo(f"{name} -> {sid}", err=True)
         return
     if name and not target:
-        _die("`alias <name> <id-or-url>` needs both, or pass neither to list", code="usage")
+        _die("`alias <name> <id-or-url>` needs both, or pass neither to list", as_json=as_json, code="usage")
     aliases = gsheets_mod.load_aliases()
     if not aliases:
         _no_results(

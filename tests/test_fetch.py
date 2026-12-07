@@ -843,3 +843,17 @@ def test_fetch_bare_doi_without_oa_copy_goes_to_doi_org(monkeypatch):
     monkeypatch.setattr(fetch.httpx, "get", fake_get)
     fetch.fetch("10.1234/abc")
     assert seen[0] == "https://doi.org/10.1234/abc"
+
+
+def test_fetch_youtube_preserves_yt_error_code(monkeypatch):
+    """`ko fetch <yt-url>` preserves `YtError.code` (e.g. no_captions) instead of collapsing to 'error'."""
+    from ko import yt
+
+    def fake_transcript(vid):
+        raise yt.YtError("captions disabled", code="no_captions")
+
+    monkeypatch.setattr(yt, "transcript", fake_transcript)
+    with pytest.raises(fetch.FetchError) as exc:
+        fetch.fetch("https://youtu.be/dQw4w9WgXcQ")
+    assert exc.value.code == "no_captions"
+    assert "captions disabled" in str(exc.value)

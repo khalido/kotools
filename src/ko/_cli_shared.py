@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import sys
+from contextlib import contextmanager
 from dataclasses import asdict
 from types import ModuleType
 from typing import TYPE_CHECKING, NoReturn
@@ -14,8 +16,47 @@ import typer
 if TYPE_CHECKING:
     from pathlib import Path
 
+
+@contextmanager
+def _errors(as_json: bool = False):
+    """Default error net for CLI commands: turn unhandled exceptions into one clean `_die` line."""
+    try:
+        yield
+    except (typer.Exit, typer.Abort, BrokenPipeError):
+        raise
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+
+
+class _NetTyper(typer.Typer):
+    """A Typer whose commands and callbacks run inside `_error_net` (honouring `as_json`)."""
+
+    _error_net = staticmethod(_errors)
+
+    @classmethod
+    def _netted(cls, fn):
+        if getattr(fn, "_ko_netted", False):  # alias commands registered twice stay wrapped once
+            return fn
+
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            with cls._error_net(bool(kwargs.get("as_json"))):
+                return fn(*args, **kwargs)
+
+        run._ko_netted = True  # type: ignore[attr-defined]
+        return run
+
+    def command(self, *args, **kwargs):
+        register = super().command(*args, **kwargs)
+        return lambda fn: register(self._netted(fn))
+
+    def callback(self, *args, **kwargs):
+        register = super().callback(*args, **kwargs)
+        return lambda fn: register(self._netted(fn))
+
+
 # The root Typer app — imported by all group modules so they can self-register.
-app = typer.Typer(
+app = _NetTyper(
     help="ko — Ko's opinionated CLI: web/papers (exa, fetch, arxiv, hf, papers, hn), "
     "Google (gsheets, gdocs, drive, cal, gmail, contacts, nb), llm/agents, publish, and more. `ko doctor` for setup.",
     no_args_is_help=True,
@@ -48,13 +89,18 @@ def lazy(name: str) -> ModuleType:
 
 
 def _jsonable(obj):
-    """Dataclasses (alone or in a list) to dicts; json.dumps' default=str does the rest."""
+    """Dataclasses (alone or in lists/dicts) to dicts, honouring an `as_json()` hook when a
+    dataclass exposes computed properties `asdict()` would drop."""
     from dataclasses import is_dataclass
 
+    if hasattr(obj, "as_json") and callable(obj.as_json) and not isinstance(obj, type):
+        return _jsonable(obj.as_json())
     if is_dataclass(obj) and not isinstance(obj, type):
         return asdict(obj)
     if isinstance(obj, list | tuple):
         return [_jsonable(o) for o in obj]
+    if isinstance(obj, dict):
+        return {k: _jsonable(v) for k, v in obj.items()}
     return obj
 
 
@@ -70,14 +116,14 @@ _BUGS = (TypeError, AttributeError, NameError, ImportError)
 
 def _die_from(e: Exception, *, as_json: bool = False) -> NoReturn:
     """`except Exception as e: _die_from(e, as_json=...)`: the error exit for a caught exception.
-    A missing key or bad config exits as `config`, a Google token problem as `auth` with its fix,
-    both user-fixable (logged as warnings). Programming errors re-raise."""
-    from ko import config, google_auth
+    A `KoError` (AuthError/FetchError/YtError/PublishError) carries its own `code` and optional
+    `fix`; missing key / bad config exits as `config`. Programming errors re-raise."""
+    from ko import config
 
     if isinstance(e, _BUGS):
         raise e
-    if isinstance(e, google_auth.AuthError):
-        _die(e.msg, as_json=as_json, code="auth", fix=e.fix)
+    if isinstance(e, config.KoError):
+        _die(e.msg, as_json=as_json, code=e.code, fix=e.fix)
     if isinstance(e, config.MissingKeyError | config.ConfigError):
         _die(str(e), as_json=as_json, code="config")
     # KeyError/IndexError subclass LookupError, but in an API parser they're schema bugs, not 404s.

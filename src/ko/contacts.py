@@ -7,7 +7,6 @@ Output holds personal data, so this module makes no LLM calls and writes no cach
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -58,16 +57,9 @@ class ContactsPermissionDenied(ContactsError):
 
 def _error_details(e: HttpError) -> tuple[str, list[str]]:
     """Extract (message, reasons) from a Google HttpError payload."""
-    try:
-        err = json.loads(e.content.decode("utf-8", "replace")).get("error", {})
-    except (ValueError, AttributeError):
-        return (e.reason or "", [])
-    msg = err.get("message") or e.reason or ""
-    reasons = [d.get("reason", "") for d in err.get("details") or [] if isinstance(d, dict)]
-    for item in err.get("errors") or []:
-        if isinstance(item, dict) and item.get("reason"):
-            reasons.append(item["reason"])
-    return msg, reasons
+    from ko.google_auth import error_details
+
+    return error_details(getattr(e, "content", None), fallback=e.reason or "")
 
 
 def _handle(e: HttpError, context: str, account: str | None = None, *, other: bool = False) -> NoReturn:

@@ -31,7 +31,7 @@ from . import config
 
 API = "https://api.ticktick.com/open/v1"
 _TIMEOUT = 20.0  # fail clearly, don't hang
-DEFAULT_TZ = "Australia/Sydney"
+DEFAULT_TZ = config.DEFAULT_TZ
 
 _KEY_HINT = (
     "In TickTick: avatar → Settings → Account → API Token, then export "
@@ -105,7 +105,7 @@ def _request(method: str, path: str, payload: dict | None = None) -> Any:
 
 def tz_name() -> str:
     """The zone dates are read/written in — shared with `ko cal` (`[cal] timezone`)."""
-    return config.get("cal", "timezone") or DEFAULT_TZ
+    return config.cal_tz()
 
 
 def parse_due(s: str) -> tuple[bool, str]:

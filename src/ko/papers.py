@@ -108,7 +108,7 @@ def _get(path: str, params: dict | None = None) -> dict:
             if "10.48550/arxiv" in path.lower()
             else ""
         )
-        raise RuntimeError(f"OpenAlex has no record for {path.rsplit('/', 1)[-1]}{hint}")
+        raise LookupError(f"OpenAlex has no record for {path.rsplit('/', 1)[-1]}{hint}")
     resp.raise_for_status()
     return resp.json()
 

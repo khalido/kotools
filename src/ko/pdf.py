@@ -538,8 +538,7 @@ def native_libs_ok() -> bool:
 def _printed_on() -> str:
     """Today in `[cal] timezone` — read directly rather than importing gcal, which would
     drag the Google client libraries into every `ko pdf` run for one date."""
-    tz = config.get("cal", "timezone") or "Australia/Sydney"
-    return dt.datetime.now(ZoneInfo(tz)).date().isoformat()
+    return dt.datetime.now(ZoneInfo(config.cal_tz())).date().isoformat()
 
 
 def _child_env() -> dict[str, str]:

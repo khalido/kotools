@@ -51,12 +51,8 @@ def publish_domain() -> str | None:
     return DEFAULT_DOMAIN if domain is None else domain or None
 
 
-class PublishError(RuntimeError):
+class PublishError(config.KoError):
     """A clean publish failure. `code` is the AGENTS.md label `_die` logs and exits on."""
-
-    def __init__(self, msg: str, code: str = "error", fix: str | None = None):
-        super().__init__(msg)
-        self.code, self.fix = code, fix
 
 
 @dataclass

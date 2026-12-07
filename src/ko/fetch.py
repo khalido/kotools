@@ -241,12 +241,11 @@ class Fetched:
     title: str = ""
 
 
-class FetchError(RuntimeError):
+class FetchError(config.KoError):
     """A URL that gave no text, and a `code` a caller can branch on without reading the message."""
 
     def __init__(self, message: str, code: str = "error"):
-        super().__init__(message)
-        self.code = code
+        super().__init__(message, code=code)
 
 
 def _html_title(html: str) -> str:
@@ -714,8 +713,10 @@ def _fetch(
         try:
             vid = yt_mod.video_id(url)
             text = yt_mod.transcript(vid)
-        except (yt_mod.YtError, ValueError) as e:  # ValueError: yt-looking URL, no id in it
-            raise RuntimeError(str(e)) from None
+        except yt_mod.YtError as e:
+            raise FetchError(e.msg, e.code) from None
+        except ValueError as e:  # yt-looking URL, no id in it
+            raise FetchError(str(e), "usage") from None
         # Token count is left to the CLI banner (_fetch_banner) so every source reports it
         # the same way — don't duplicate it in the note.
         return Fetched(text=text, source="yt", note=f"youtube transcript {vid}")

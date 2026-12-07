@@ -153,3 +153,18 @@ def test_run_cost_tokens_only_when_unpriceable():
 def test_run_cost_tiny_amounts_never_show_zero():
     rc = llm.run_cost([_resp(cost=0.00001)])
     assert "<$0.0001" in rc.note  # never a misleading "$0.0000"
+
+
+def test_cal_tz_default_and_override(monkeypatch, tmp_path):
+    _with_config(monkeypatch, tmp_path, "")
+    assert config.cal_tz() == config.DEFAULT_TZ
+    _with_config(monkeypatch, tmp_path, '[cal]\ntimezone = "UTC"\n')
+    assert config.cal_tz() == "UTC"
+    config._data.cache_clear()
+
+
+def test_local_set_writes_atomically_and_reads_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("KO_CONFIG_DIR", str(tmp_path))
+    config.local_set("google", "default_account", "work")
+    assert config.local_get("google", "default_account") == "work"
+    assert not list(tmp_path.glob("*.tmp"))

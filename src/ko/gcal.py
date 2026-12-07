@@ -31,7 +31,7 @@ from ko.google_auth import (
     service,
 )
 
-DEFAULT_TZ = "Australia/Sydney"
+DEFAULT_TZ = config.DEFAULT_TZ
 
 
 @dataclass
@@ -68,7 +68,7 @@ def _handle(e: HttpError, context: str) -> NoReturn:
 
 
 def tz_name() -> str:
-    return config.get("cal", "timezone") or DEFAULT_TZ
+    return config.cal_tz()
 
 
 def tz() -> ZoneInfo:

@@ -44,9 +44,8 @@ def preamble() -> str:
     brevity. Computed per run so the date is always current — agents otherwise guess
     it (e.g. when stamping a memory entry). Reads `[cal] timezone` directly rather
     than via gcal, to avoid pulling the Google stack into every agent import."""
-    tz_name = config.get("cal", "timezone") or "Australia/Sydney"
     try:
-        today = datetime.now(ZoneInfo(tz_name)).strftime("%A, %-d %B %Y")
+        today = datetime.now(ZoneInfo(config.cal_tz())).strftime("%A, %-d %B %Y")
     except Exception:
         today = datetime.now().strftime("%A, %d %B %Y")
     return (
