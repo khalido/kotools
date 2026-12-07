@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ko import mcp_client
@@ -203,3 +205,62 @@ def test_as_text_keeps_plain_output_plain():
 
     assert mcp_client._as_text(BinaryImage()) == "[BinaryImage image/png]"
     assert mcp_client._as_text(["x", BinaryImage()]) == '[\n  "x",\n  "[BinaryImage image/png]"\n]'
+
+
+def test_mcp_call_typed_args_and_args_json(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    seen = {}
+
+    def fake_call(spec, tool, args):
+        seen.update({"tool": tool, "args": args})
+        return "ok"
+
+    monkeypatch.setattr(mcp_client, "call", fake_call)
+    runner = CliRunner()
+    r = runner.invoke(
+        app,
+        [
+            "mcp",
+            "call",
+            "https://x.test/mcp",
+            "search_threads",
+            "--args-json",
+            '{"query": "old", "includeTrash": false}',
+            "--arg",
+            "query=in:inbox",
+            "--arg",
+            "pageSize:=10",
+            "--arg",
+            'to:=["a@b.com"]',
+        ],
+    )
+    assert r.exit_code == 0 and r.stdout.strip() == "ok"
+    assert seen == {
+        "tool": "search_threads",
+        "args": {"query": "in:inbox", "includeTrash": False, "pageSize": 10, "to": ["a@b.com"]},
+    }
+
+    bad = runner.invoke(app, ["mcp", "call", "https://x.test/mcp", "t", "--arg", "n:=notjson", "--json"])
+    assert bad.exit_code == 2 and json.loads(bad.stderr)["code"] == "usage"
+
+
+def test_mcp_unknown_server_and_empty_servers_json(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    monkeypatch.setenv("KO_CONFIG_DIR", str(tmp_path))
+    runner = CliRunner()
+    empty = runner.invoke(app, ["mcp", "servers", "--json"])
+    assert empty.exit_code == 0 and json.loads(empty.stdout) == {}
+
+    for cmd in (
+        ["mcp", "inspect", "nosuch", "--json"],
+        ["mcp", "call", "nosuch", "t", "--json"],
+        ["mcp", "auth-info", "nosuch", "--json"],
+    ):
+        r = runner.invoke(app, cmd)
+        assert r.exit_code == 1 and json.loads(r.stderr)["code"] == "not_found"

@@ -133,9 +133,17 @@ def front_page(n: int = DEFAULT_TOP_N) -> list[Story]:
         ids = [str(i) for i in ranked.result()[:n]]
         by_id = {h["objectID"]: _story(h) for h in tagged.result()["hits"]}
         missing = [i for i in ids if i not in by_id]
-        for story in pool.map(_firebase_story, missing):
-            by_id[story.id] = story
-    return [by_id[i] for i in ids]
+
+        def _maybe_firebase(item_id: str) -> Story | None:
+            try:
+                return _firebase_story(item_id)
+            except LookupError:
+                return None
+
+        for story in pool.map(_maybe_firebase, missing):
+            if story is not None:
+                by_id[story.id] = story
+    return [by_id[i] for i in ids if i in by_id]
 
 
 def _firebase_story(item_id: str) -> Story:
@@ -238,7 +246,8 @@ def search(
         # Algolia matches url *words*: "example.com" also hits systemd-by-example.com — keep only
         # this URL and pages under it
         hits = [h for h in fetch(field="url") if _under(_bare_url(h.get("url") or ""), query)]
-        hits = sorted(hits, key=lambda h: h.get("points") or 0, reverse=True)
+        if not by_date:
+            hits = sorted(hits, key=lambda h: h.get("points") or 0, reverse=True)
     else:
         hits = rank(fetch(0 if by_date else SEARCH_MIN_POINTS, field="title"))
         if len(hits) < n:  # niche topic: its best stories sit under the floor or only in bodies
@@ -341,9 +350,11 @@ def _tree(item_id: str) -> dict:
 def _kids(item_id) -> list[int]:
     """HN's ranked reply ids from Firebase. Ranking is a nicety: if Firebase is down, [] keeps
     Algolia's (oldest-first) order rather than failing the command, with a note on stderr."""
+    import httpx2 as httpx
+
     try:
         return (_get(f"item/{item_id}.json", base=FIREBASE) or {}).get("kids") or []
-    except Exception as e:
+    except (RuntimeError, httpx.HTTPError, ValueError, KeyError) as e:
         print(f"note: HN ranking unavailable ({e}); comments are oldest first", file=sys.stderr)
         return []
 
@@ -385,6 +396,16 @@ def top_comment(story_id: str) -> tuple[Comment | None, Comment | None]:
     return _comment(top, 0), _comment(reply, 1) if reply else None
 
 
+def parse_item_id(ref: str) -> str:
+    """Extract and validate a numeric HN item id from an id or HN URL."""
+    s = ref.strip()
+    if m := re.search(r"[?&]id=(\d+)", s):
+        return m[1]
+    if s.isdigit():
+        return s
+    raise ValueError(f"not an HN item id or URL: {ref!r} (want digits or news.ycombinator.com/item?id=...)")
+
+
 def item(
     item_id: str,
     max_comments: int = DEFAULT_MAX_COMMENTS,
@@ -397,8 +418,7 @@ def item(
     `None` = unlimited. Comment and self-post text are plain (HTML stripped). `item_id` may be a
     pasted item URL (news.ycombinator.com/item?id=123).
     """
-    if m := re.search(r"[?&]id=(\d+)", item_id):
-        item_id = m[1]
+    item_id = parse_item_id(item_id)
     data = _tree(item_id)
     raw_text = data.get("text") or ""
     story = Story(

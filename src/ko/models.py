@@ -475,7 +475,9 @@ def info(query: str, years: int = 1, threads: int = 3) -> ModelInfo:
 
     hits = match(query, _live_catalog())
     if not hits:
-        raise LookupError(f"no gateway model matches {query!r} — `ko models | grep -i <word>` lists them all")
+        raise LookupError(
+            f"no gateway model matches {query!r} — `ko models` lists hosted models; `ko hf models` searches Hugging Face"
+        )
     m = hits[0]
     # The catalog facts are the answer; HN threads and host stats are extras, so a failure there
     # is reported in `unavailable`, not fatal.

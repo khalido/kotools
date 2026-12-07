@@ -111,8 +111,8 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
     soffice = bool(shutil.which("soffice")) or Path("/Applications/LibreOffice.app").exists()
     google = _google_status()
     return [
-        ("hn", "Hacker News top/search/comments", "—", GREEN_NO_AUTH),
-        ("hf", "HF papers: daily feed, search, metadata", "—", GREEN_NO_AUTH),
+        ("hn", "Hacker News top/search/comments/item", "—", GREEN_NO_AUTH),
+        ("hf", "HF papers (top/search/info/get) + open-weight models", "—", GREEN_NO_AUTH),
         ("yt", "YouTube transcripts; video + channel metadata", "GOOGLE_CLOUD_API_KEY (info/channel); -s: GEMINI_FREE_API_KEY (free) else the gateway", _key_status("GOOGLE_CLOUD_API_KEY")),
         ("brief", "morning brief (cal+gmail+hn+hf → LLM)", f"{default_key or '?'} + Google auth (optional-degrade)", llm_status),
         ("papers", "cross-publisher paper search + citation graph", "S2_API_KEY (optional: tldr/similar)", _key_status("S2_API_KEY") if config.key_source("S2_API_KEY") else ("– optional", "yellow")),
@@ -124,6 +124,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("pdf", "markdown → print-ready PDF (local)", "pango/cairo (brew install pango) + [pdf] brand", _pdf_status()),
         ("exa", "semantic web search (paid)", "EXA_API_KEY", _key_status("EXA_API_KEY")),
         ("llm", f"one-shot LLM (default {default})", default_key or "?", llm_status),
+        ("decide", "typed probabilities via Jev (yes/no, choice, score, tags)", "OPENROUTER_API_KEY (or TYPESAFE_API_KEY)", _key_status("OPENROUTER_API_KEY") if config.key_source("OPENROUTER_API_KEY") else _key_status("TYPESAFE_API_KEY")),
         ("x", "X posts (paid tier for reads)", "X_BEARER_TOKEN", _key_status("X_BEARER_TOKEN")),
         ("tt", "TickTick tasks (read+write via Open API v1) — Settings → Account → API Token", "TICKTICK_API_KEY", _key_status("TICKTICK_API_KEY")),
         ("publish", "deploy a folder to Cloudflare (static)", "wrangler + KO_CLOUDFLARE_API_TOKEN/ACCOUNT_ID", _publish_status()),
@@ -137,7 +138,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("nb", "Gemini Notebook: list, show, create, add sources", "OAuth client + token (personal Gmail only; open notebook.google.com once)", google),
         ("mcp", "inspect/call MCP servers by name or url", "~/.config/ko/mcp.json", _mcp_status()),
         ("billing", "balance + usage across paid services (AI Gateway, OpenRouter)", "VERCEL_AI_GATEWAY_API_KEY", _key_status("VERCEL_AI_GATEWAY_API_KEY")),
-        ("telemetry", "LLM traces → PostHog (opt-in, metadata-only by default)", "[telemetry] enabled + POSTHOG_API_KEY", _telemetry_status()),
+        ("telemetry", "LLM traces → PostHog (opt-in, metadata-only by default)", r"\[telemetry] enabled + POSTHOG_API_KEY", _telemetry_status()),
     ]
 
 

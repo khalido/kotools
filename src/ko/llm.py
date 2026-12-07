@@ -427,13 +427,17 @@ def _validate_schema(schema: object, label: str) -> dict:
 def load_schema(path: Path) -> dict:
     """Read a JSON Schema file for `ko llm --schema` and confirm it's usable.
 
-    Raises ValueError (→ the CLI reports it as a usage error) when the file isn't valid
-    JSON, isn't a JSON object, or isn't an *object* schema (pydantic-ai's StructuredDict
-    only constrains `type: object` schemas). Returns the parsed schema dict on success.
+    Raises ValueError (→ the CLI reports it as a usage error) when the file can't be read,
+    isn't valid JSON, isn't a JSON object, or isn't an *object* schema (pydantic-ai's
+    StructuredDict only constrains `type: object` schemas). Returns the parsed schema dict.
     """
     try:
-        schema = json.loads(Path(path).read_text())
-    except (OSError, ValueError) as e:
+        raw_text = Path(path).read_text()
+    except OSError as e:
+        raise ValueError(f"--schema {path}: cannot read file ({e.strerror or e})") from None
+    try:
+        schema = json.loads(raw_text)
+    except ValueError as e:
         raise ValueError(f"--schema {path}: not valid JSON ({e})") from None
     return _validate_schema(schema, str(path))
 

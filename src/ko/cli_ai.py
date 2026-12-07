@@ -149,8 +149,8 @@ def llm_cmd(
     schema: str = typer.Option(
         None,
         "--schema",
-        help="JSON Schema file, inline JSON, or DSL: `'name, age int, bio: summary'` "
-        "(wrap in `[...]` for a JSON array of items). Output is compact JSON, no prose.",
+        help="JSON Schema file, inline JSON object, or DSL (`name \\[str|int|float|bool]: desc`, "
+        "wrap in `\\[...]` for a JSON array of items). Output is compact JSON, no prose.",
     ),
     files: list[str] = typer.Option(
         None,
@@ -158,7 +158,7 @@ def llm_cmd(
         "-f",
         help="attach a file, directory, or URL as input (repeatable). Each text input is tagged "
         "with its source; PDFs/Office route via `ko doc`, URLs via `ko fetch`, images/audio/video "
-        "attach natively as multimodal input. Text goes before the prompt in flag order, piped stdin after.",
+        "attach natively as multimodal input. `-f` inputs then piped stdin go before the prompt.",
     ),
     extract: bool = typer.Option(
         False,
@@ -171,7 +171,7 @@ def llm_cmd(
     """One-shot LLM call, no tools: `ko hn item 123 | ko llm "summarize the debate"`.
 
     `-f report.pdf -f src/ko -f photo.jpg -f <url>` attaches source-tagged inputs (repeatable).
-    `--schema extract.json` or `--schema 'title, score int'` (or `'[title, speaker]'` for a list)
+    `--schema extract.json` or `--schema 'title, score int'` (or `'\\[title, speaker]'` for a list)
     constrains the output to compact JSON on stdout."""
     if llm_mod.is_decision_model(model) and schema is None:
         _die(f"{model} answers typed questions, not prose: use `ko decide` (or give it a --schema)", code="usage")
@@ -199,7 +199,7 @@ def llm_cmd(
         _die_from(e)
 
 
-def _inputs(files: list[str] | None, *, tag: bool = False) -> tuple[str | None, list]:
+def _inputs(files: list[str] | None, *, tag: bool = False, as_json: bool = False) -> tuple[str | None, list]:
     """`-f` inputs then piped stdin → (text, media attachments). With `tag=True` (`ko llm`), each
     `-f` text input is wrapped in `<input source="...">` so multi-file/URL prompts keep provenance;
     `ko decide` keeps raw text so `-f rows.json` parses cleanly. Images/audio/video come back as
@@ -220,11 +220,11 @@ def _inputs(files: list[str] | None, *, tag: bool = False) -> tuple[str | None, 
                 continue
             label, text = _gather(f)
         except UnicodeDecodeError as e:
-            _die(f"{f}: {e}")  # a runtime read failure (exit 1), NOT a usage error — it subclasses ValueError
+            _die(f"{f}: {e}", as_json=as_json)  # a runtime read failure (exit 1), NOT a usage error — it subclasses ValueError
         except ValueError as e:
-            _die(str(e), code="usage")
+            _die(str(e), as_json=as_json, code="usage")
         except Exception as e:
-            _die(f"{f}: {e}")
+            _die(f"{f}: {e}", as_json=as_json)
         typer.echo(f"[{label} · ~{len(text) // 4:,} tokens]", err=True)
         if text.strip():
             parts.append(f'<input source="{label}">\n{text}\n</input>' if tag else text)
@@ -283,7 +283,7 @@ def decide_cmd(
         tag_opts = llm_mod.parse_options(tags, kind="tags") if tags else None
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    text, attachments = _inputs(files)
+    text, attachments = _inputs(files, as_json=as_json)
     if attachments:
         _die("decide reads text: images/audio/video can't be the input", as_json=as_json, code="usage")
     if not text:
@@ -358,8 +358,9 @@ def _decide_each(question: str, text: str, opts: dict, *, yes: bool, as_json: bo
             for row, r in zip(rows, results)
         ])
     else:
+        err_cells = "error\t-" if (opts.get("choice") or opts.get("score")) else "error"
         for row, r in zip(rows, results):
-            cells = "error" if isinstance(r, Exception) else _answer_cells(r)
+            cells = err_cells if isinstance(r, Exception) else _answer_cells(r)
             typer.echo(f"{cells}\t{_row_label(row)}")
     for note in llm_mod.last_fallbacks:
         typer.echo(f"[{note}]", err=True)
@@ -542,7 +543,8 @@ def sum_cmd(
 
 
 models_app = typer.Typer(
-    help="Models usable with -m (bare `ko models` lists them); `ko models <name>...` (or `info`) looks up / compares models + HN.",
+    help="Hosted API models usable with -m (bare `ko models` lists them); `ko models <name>...` looks up / compares specs + HN. "
+    "See also: `ko hf models` (open-weight Hugging Face repos).",
     invoke_without_command=True,
 )
 app.add_typer(models_app, name="models")
@@ -556,10 +558,15 @@ def models_cmd(
         "--refresh",
         help="force re-fetch the model catalogs, ignoring the 24h cache",
     ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="emit JSON array of {id, note} objects",
+    ),
 ) -> None:
     """List model strings usable with -m, one per line, for providers whose key is set; ko's tested models first, with a note (TSV)."""
     if ctx.invoked_subcommand:
-        _reject_group_flags(ctx, refresh="--refresh")
+        _reject_group_flags(ctx, refresh="--refresh", as_json="--json")
         return
     hit = models_mod.refresh_catalogs(force=refresh)
     if refresh and hit is False:
@@ -579,12 +586,16 @@ def models_cmd(
             )
     names = models_mod.available_models()
     tested = [f"vercel:{m.id}" for m in models_mod.MODELS.values()]
-    for name in tested:
-        if name in names:
-            typer.echo(f"{name}\t{models_mod.MODELS[name.removeprefix('vercel:')].note}")
-    for name in names:
-        if name not in tested:
-            typer.echo(name)
+    ordered = [
+        (name, models_mod.MODELS[name.removeprefix("vercel:")].note)
+        for name in tested
+        if name in names
+    ] + [(name, "") for name in names if name not in tested]
+    if as_json:
+        _emit_json([{"id": name, "note": note} for name, note in ordered])
+        return
+    for name, note in ordered:
+        typer.echo(f"{name}\t{note}" if note else name)
 
 
 @models_app.command("info")
@@ -1517,13 +1528,33 @@ def prompt_cmd(
 # --- mcp commands ---
 
 
-def _mcp_args(arg: list[str] | None, as_json: bool) -> dict:
+def _mcp_args(arg: list[str] | None, args_json: str | None, as_json: bool) -> dict:
+    """Parse MCP tool args: optional `--args-json` (JSON object or `-` for stdin), overlaid by
+    `--arg` (`k=str` for strings, `k:=json` for typed ints/bools/arrays/objects)."""
     args: dict = {}
+    if args_json is not None:
+        raw = sys.stdin.read() if args_json == "-" else args_json
+        try:
+            parsed = json.loads(raw)
+        except ValueError as e:
+            _die(f"bad --args-json: not valid JSON ({e})", as_json=as_json, code="usage")
+        if not isinstance(parsed, dict):
+            _die("--args-json must be a JSON object", as_json=as_json, code="usage")
+        args.update(parsed)
     for a in arg or []:
-        k, sep, v = a.partition("=")
-        if not sep:
-            _die(f"bad --arg {a!r}; expected k=value", as_json=as_json, code="usage")
-        args[k.strip()] = v.strip()
+        # Check `:=` before `=` when `:=` comes first (e.g. `k:={"a":"b=c"}`).
+        eq = a.find("=")
+        if eq <= 0:
+            _die(f"bad --arg {a!r}; expected k=value or k:=<json>", as_json=as_json, code="usage")
+        if a[eq - 1] == ":":
+            key = a[: eq - 1].strip()
+            raw_val = a[eq + 1 :].strip()
+            try:
+                args[key] = json.loads(raw_val)
+            except ValueError as e:
+                _die(f"bad JSON in --arg {a!r}: {e}", as_json=as_json, code="usage")
+        else:
+            args[a[:eq].strip()] = a[eq + 1 :].strip()
     return args
 
 
@@ -1555,6 +1586,11 @@ def mcp_inspect(
         _die(str(e), as_json=as_json, code="usage")
     try:
         spec = mcp_client_mod.resolve(server, headers)
+    except mcp_client_mod.MCPNotFoundError as e:
+        _die(str(e), as_json=as_json, code="not_found")
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), as_json=as_json, code="config")
+    try:
         info = mcp_client_mod.inspect(spec)
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), as_json=as_json, code="connect")
@@ -1616,23 +1652,38 @@ def mcp_inspect(
 def mcp_call(
     server: str = typer.Argument(..., help="server name (from mcp.json) or URL"),
     tool: str = typer.Argument(..., help="tool name to call (see `ko mcp inspect`)"),
-    arg: list[str] = typer.Option(None, "--arg", help="k=value argument; repeatable"),
+    arg: list[str] = typer.Option(
+        None,
+        "--arg",
+        help="tool argument: `k=value` (string) or `k:=<json>` (int/bool/array/object); repeatable",
+    ),
+    args_json: str = typer.Option(
+        None,
+        "--args-json",
+        help="JSON object of tool arguments, or `-` to read from stdin (`--arg` overrides keys)",
+    ),
     header: list[str] = typer.Option(
         None,
         "--header",
         "-H",
-        help="extra header 'Key: Value' (overrides config); repeatable",
+        help="extra header 'Key: Value' (overrides config; e.g. 'Authorization: Bearer ...'); repeatable",
     ),
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
-    """Call one tool on an MCP server and print its result to stdout."""
+    """Call one tool on an MCP server and print its result to stdout.
+    Use `--arg k=str` for strings, `--arg k:=10` / `--arg flags:=true` for JSON types, or `--args-json '{...}'`."""
     try:
         headers = mcp_client_mod.parse_headers(header)
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), as_json=as_json, code="usage")
-    args = _mcp_args(arg, as_json)
+    args = _mcp_args(arg, args_json, as_json)
     try:
         spec = mcp_client_mod.resolve(server, headers)
+    except mcp_client_mod.MCPNotFoundError as e:
+        _die(str(e), as_json=as_json, code="not_found")
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), as_json=as_json, code="config")
+    try:
         out = mcp_client_mod.call(spec, tool, args)
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), as_json=as_json, code="call")
@@ -1671,6 +1722,11 @@ def mcp_overview(
     )
     try:
         spec = mcp_client_mod.resolve(server, headers)
+    except mcp_client_mod.MCPNotFoundError as e:
+        _die(str(e), code="not_found")
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), code="config")
+    try:
         out = mcp_client_mod.overview(spec, models_mod.resolve(mdl))
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), code="overview")
@@ -1850,9 +1906,14 @@ def mcp_auth_info(
     """
     try:
         headers = mcp_client_mod.parse_headers(header)
-        spec = mcp_client_mod.resolve(server, headers)
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), as_json=as_json, code="usage")
+    try:
+        spec = mcp_client_mod.resolve(server, headers)
+    except mcp_client_mod.MCPNotFoundError as e:
+        _die(str(e), as_json=as_json, code="not_found")
+    except mcp_client_mod.MCPTestError as e:
+        _die(str(e), as_json=as_json, code="config")
     if spec.get("transport") != "http":
         _die("auth-info is for remote (http) servers", as_json=as_json, code="usage")
     info = mcp_client_mod.auth_info(spec["url"], spec.get("headers"))
@@ -1929,9 +1990,10 @@ def mcp_servers(
     except mcp_client_mod.MCPTestError as e:
         _die(str(e), as_json=as_json, code="config")
     if not servers:
-        _no_results(
-            "no servers in ~/.config/ko/mcp.json (add an `mcpServers` object)", as_json
-        )
+        typer.echo("no servers in ~/.config/ko/mcp.json (add an `mcpServers` object)", err=True)
+        if as_json:
+            typer.echo("{}")
+        raise typer.Exit(0)
     if as_json:
         # load_servers() expands ${ENV} placeholders, so headers/env carry live secrets —
         # redact them before printing to stdout (which gets piped/logged).

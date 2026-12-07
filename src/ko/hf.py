@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,6 +27,12 @@ DEFAULT_TOP_N = 10
 DEFAULT_SEARCH_N = 10
 
 _ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
+_BARE_ID_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v\d+)?$")
+_PAPER_URL_RE = re.compile(
+    r"^https?://(?:www\.)?(?:arxiv\.org/(?:abs|pdf|html)/|huggingface\.co/papers/)(\d{4}\.\d{4,5})(?:v\d+)?(?:\.(?:pdf|md))?(?:[/?#].*)?$"
+)
+_WEEK_RE = re.compile(r"^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$")
+_MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 
 _MODEL_SORTS = {
     "trending": "trendingScore",
@@ -74,6 +80,13 @@ class HFModel:
         return f"https://huggingface.co/{self.id}"
 
 
+def is_paper_ref(ref: str) -> bool:
+    """True when `ref` is a standalone arxiv id or an arxiv/hf.co paper URL (not arbitrary text
+    that happens to contain digits like `2026.12071`)."""
+    s = ref.strip()
+    return bool(_BARE_ID_RE.match(s) or _PAPER_URL_RE.match(s))
+
+
 def paper_id(ref: str) -> str:
     """Extract the unversioned arxiv id from an id, arxiv URL, or hf.co/papers URL.
 
@@ -83,6 +96,67 @@ def paper_id(ref: str) -> str:
     if not m:
         raise ValueError(f"no arxiv id found in {ref!r}")
     return m.group(1)
+
+
+def normalize_period(
+    *,
+    date: str | None = None,
+    week: str | None = None,
+    month: str | None = None,
+    today: datetime | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Validate and resolve relative `date`/`week`/`month` values (`today`, `yesterday`, `this`, `last`)."""
+    if sum(bool(x) for x in (date, week, month)) > 1:
+        raise ValueError("pass at most one of --date, --week, or --month")
+    now = today or datetime.now(UTC)
+    if date is not None:
+        raw = date.strip().lower()
+        if raw == "today":
+            date = now.strftime("%Y-%m-%d")
+        elif raw == "yesterday":
+            date = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        else:
+            try:
+                datetime.strptime(date, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError(
+                    f"bad --date {date!r} (want YYYY-MM-DD, 'today', or 'yesterday')"
+                ) from None
+    elif week is not None:
+        raw = week.strip().lower()
+        if raw == "this":
+            iso = now.isocalendar()
+            week = f"{iso.year}-W{iso.week:02d}"
+        elif raw == "last":
+            iso = (now - timedelta(days=7)).isocalendar()
+            week = f"{iso.year}-W{iso.week:02d}"
+        else:
+            week = week.strip().upper()
+            if not _WEEK_RE.match(week):
+                raise ValueError(
+                    f"bad --week {week!r} (want YYYY-Www like 2026-W49, 'this', or 'last')"
+                )
+    elif month is not None:
+        raw = month.strip().lower()
+        if raw == "this":
+            month = now.strftime("%Y-%m")
+        elif raw == "last":
+            prev = now.replace(day=1) - timedelta(days=1)
+            month = prev.strftime("%Y-%m")
+        elif not _MONTH_RE.match(month.strip()):
+            raise ValueError(
+                f"bad --month {month!r} (want YYYY-MM like 2026-12, 'this', or 'last')"
+            )
+    return date, week, month
+
+
+def check_model_sort(sort: str) -> str:
+    """Validate `--sort` for `hf.models()` and return the HF API sort key."""
+    api_sort = _MODEL_SORTS.get(sort)
+    if not api_sort:
+        valid = ", ".join(_MODEL_SORTS)
+        raise ValueError(f"unknown --sort {sort!r} (want one of: {valid})")
+    return api_sort
 
 
 def _get(path: str, params: dict | None = None) -> httpx.Response:
@@ -137,10 +211,9 @@ def top(
     week: str | None = None,
     month: str | None = None,
 ) -> list[Paper]:
-    """Daily Papers feed, trending order. Pass at most one of `date` (YYYY-MM-DD),
-    `week` (YYYY-Www), or `month` (YYYY-MM); default is the latest daily feed."""
-    if sum(bool(x) for x in (date, week, month)) > 1:
-        raise ValueError("pass at most one of --date, --week, or --month")
+    """Daily Papers feed, trending order. Pass at most one of `date` (YYYY-MM-DD / today / yesterday),
+    `week` (YYYY-Www / this / last), or `month` (YYYY-MM / this / last); default is the latest feed."""
+    date, week, month = normalize_period(date=date, week=week, month=month)
     params: dict = {"limit": n, "sort": "trending"}
     if date:
         params["date"] = date
@@ -204,12 +277,10 @@ def models(
     sort: str = "trending",
     author: str | None = None,
     task: str | None = None,
+    library: str | None = None,
 ) -> list[HFModel]:
     """Open-weight models on Hugging Face (`huggingface.co/api/models`)."""
-    api_sort = _MODEL_SORTS.get(sort)
-    if not api_sort:
-        valid = ", ".join(_MODEL_SORTS)
-        raise ValueError(f"unknown --sort {sort!r} (want one of: {valid})")
+    api_sort = check_model_sort(sort)
     params: dict = {"sort": api_sort, "direction": "-1", "limit": n}
     if query:
         params["search"] = query
@@ -217,5 +288,7 @@ def models(
         params["author"] = author
     if task:
         params["pipeline_tag"] = task
+    if library:
+        params["library"] = library
     data = _get("/api/models", params).json()
     return [_model(item) for item in data]

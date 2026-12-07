@@ -80,8 +80,15 @@ def _die_from(e: Exception, *, as_json: bool = False) -> NoReturn:
         _die(e.msg, as_json=as_json, code="auth", fix=e.fix)
     if isinstance(e, config.MissingKeyError | config.ConfigError):
         _die(str(e), as_json=as_json, code="config")
-    if isinstance(e, LookupError):
+    # KeyError/IndexError subclass LookupError, but in an API parser they're schema bugs, not 404s.
+    if isinstance(e, LookupError) and not isinstance(e, KeyError | IndexError):
         _die(str(e), as_json=as_json, code="not_found")
+    httpx = sys.modules.get("httpx2")
+    if httpx is not None:
+        if isinstance(e, httpx.HTTPStatusError):
+            _die(str(e), as_json=as_json, code="upstream")
+        if isinstance(e, httpx.HTTPError):
+            _die(str(e), as_json=as_json, code="network")
     _die(str(e), as_json=as_json)
 
 

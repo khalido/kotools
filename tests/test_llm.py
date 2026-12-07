@@ -268,7 +268,7 @@ def test_parse_schema_dsl_single_and_multi_and_inline_json(tmp_path):
     assert ml["properties"]["bio"]["description"] == "name, role"
 
     # Missing .json path fails loud as a missing file, never parsed as a DSL field
-    with pytest.raises(ValueError, match="not valid JSON"):
+    with pytest.raises(ValueError, match="cannot read file"):
         llm.parse_schema(str(tmp_path / "missing.json"))
     for bad in ("", "[]", "age number", "a, a", "bad-name int", "a b c"):
         with pytest.raises(ValueError):
@@ -862,7 +862,7 @@ def test_cli_decide_each(monkeypatch):
     rows = '[{"title": "First post"}, {"id": 7}]'
     r = runner.invoke(app, ["decide", "q", "--choice", "read,archive", "--each"], input=rows)
     assert r.exit_code == 0
-    assert r.stdout.splitlines() == ["read\t0.88\tFirst post", "error\t7"]
+    assert r.stdout.splitlines() == ["read\t0.88\tFirst post", "error\t-\t7"]
     assert "row 2: down" in r.stderr
     r = runner.invoke(app, ["decide", "q", "--choice", "read,archive", "--each", "--json"], input=rows)
     out = json.loads(r.stdout)

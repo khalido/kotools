@@ -393,3 +393,19 @@ def test_search_days_tag_and_comments(monkeypatch):
     assert runner.invoke(app, ["hn", "search", "x", "--days", "7", "--years", "1"]).exit_code == 2
     assert runner.invoke(app, ["hn", "search", "x", "--show", "--ask"]).exit_code == 2
     assert runner.invoke(app, ["hn", "search", "x", "--comments", "--min-comments", "5"]).exit_code == 2
+    assert runner.invoke(app, ["hn", "top", "--now", "-d", "7"]).exit_code == 2
+    assert runner.invoke(app, ["hn", "item", "notanid"]).exit_code == 2
+
+    # Unquoted multi-word search joins words cleanly
+    calls.clear()
+    monkeypatch.setattr(hn, "_get", lambda path, params: calls.append((path, params)) or {"hits": []})
+    runner.invoke(app, ["hn", "search", "flash", "attention"])
+    assert calls[0][1]["query"] == "flash attention"
+
+    # URL lookup with --new preserves Algolia newest-first order instead of re-sorting by points
+    hits = [
+        {**_hit("newer", 5), "url": "https://example.com/a"},
+        {**_hit("older", 500), "url": "https://example.com/a"},
+    ]
+    monkeypatch.setattr(hn, "_get", lambda path, params: {"hits": hits})
+    assert [s.id for s in hn.search("https://example.com/a", by_date=True)] == ["newer", "older"]

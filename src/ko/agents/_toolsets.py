@@ -11,6 +11,8 @@ timeout) shouldn't abort a whole run; the model just routes to another source.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic_ai.toolsets import FunctionToolset
 
 from ko import arxiv as arxiv_mod
@@ -27,8 +29,8 @@ from ko.arxiv import SearchResult as ArxivResult
 from ko.config import MissingKeyError
 from ko.exa import Category as ExaCategory
 from ko.exa import ExaResult
-from ko.hf import Paper
-from ko.hn import Story
+from ko.hf import HFModel, Paper
+from ko.hn import CommentHit, Story
 from ko.papers import Work
 
 fetch_mod = lazy("fetch")  # defers trafilatura (~78 ms) until fetch_url actually runs
@@ -219,6 +221,30 @@ def hf_get(ref: str) -> str:
     return _try("hf_get", hf_mod.get, ref)
 
 
+@papers.tool_plain
+def hf_models(
+    query: str = "",
+    n: int = 10,
+    sort: Literal["trending", "downloads", "likes", "modified"] = "trending",
+    author: str | None = None,
+    task: str | None = None,
+    library: str | None = None,
+) -> list[HFModel]:
+    """Search open-weight models on Hugging Face (trending by default, or filter by query, author,
+    pipeline task, or library such as gguf/mlx/transformers/vllm). Returns id, downloads, likes,
+    pipeline_tag, library, license, last_modified."""
+    return _try(
+        "hf_models",
+        hf_mod.models,
+        query=query,
+        n=n,
+        sort=sort,
+        author=author,
+        task=task,
+        library=library,
+    )
+
+
 # --- news (Hacker News) ---
 news = FunctionToolset(
     instructions="Hacker News: practitioner signal — comments carry deployment caveats and "
@@ -248,7 +274,7 @@ def hn_search(
     by_date: bool = False,
     min_comments: int = 0,
     days: int | None = None,
-    tag: str | None = None,
+    tag: Literal["show_hn", "ask_hn"] | None = None,
 ) -> list[Story]:
     """Search Hacker News stories by keyword. Returns title, url, points, comment count, date.
 
@@ -271,6 +297,27 @@ def hn_search(
         min_comments=min_comments,
         days=days,
         tag=tag,
+    )
+
+
+@news.tool_plain
+def hn_search_comments(
+    query: str,
+    n: int = 10,
+    years: int = 1,
+    days: int | None = None,
+    by_date: bool = False,
+) -> list[CommentHit]:
+    """Search Hacker News comments directly (useful for practitioner sentiment when no story has
+    the topic in its title). Returns comment id, author, text, story_id, story_title, created_at."""
+    return _try(
+        "hn_search_comments",
+        hn_mod.search_comments,
+        query,
+        n=n,
+        years=years,
+        days=days,
+        by_date=by_date,
     )
 
 

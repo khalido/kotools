@@ -41,6 +41,10 @@ class MCPTestError(RuntimeError):
     pass
 
 
+class MCPNotFoundError(MCPTestError):
+    """Unknown server name in mcp.json (not a URL)."""
+
+
 @dataclass
 class ToolInfo:
     name: str
@@ -428,7 +432,7 @@ def resolve(target: str, header_overrides: dict[str, str] | None = None) -> dict
     if target.startswith(("http://", "https://")):
         return {"transport": "http", "name": target, "url": target, "headers": overrides}
     names = ", ".join(sorted(servers)) or "(none configured in ~/.config/ko/mcp.json)"
-    raise MCPTestError(f"unknown server {target!r}: not a URL and not in mcp.json. Configured: {names}")
+    raise MCPNotFoundError(f"unknown server {target!r}: not a URL and not in mcp.json. Configured: {names}")
 
 
 def parse_headers(items: list[str] | None) -> dict[str, str]:

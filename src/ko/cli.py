@@ -33,6 +33,7 @@ from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # 
 from .cli_web import (  # needed by main()'s bare-arg dispatcher
     hf_app,
     hn_app,
+    pkg_app,
     polymarket_app,
     x_app,
     yt_app,
@@ -320,12 +321,31 @@ def _group_paths() -> frozenset[tuple[str, ...]]:
     return frozenset(paths)
 
 
+def _first_pos(args: list[str], start: int, value_opts: frozenset[str]) -> tuple[int, bool]:
+    """Index of the first positional token from `start`, skipping option flags.
+    Returns `(idx, saw_ddash)` (`idx == len(args)` when all remaining tokens are options)."""
+    j = start
+    while j < len(args):
+        tok = args[j]
+        if tok == "--":
+            return j + 1, True
+        if tok in value_opts:
+            j += 2
+        elif tok.startswith("-"):
+            j += 1
+        else:
+            return j, False
+    return j, False
+
+
 def _route(args: list[str]) -> list[str]:
     """Deterministic bare-argument routing (explicit command names always win). Pure:
     takes the args after the program name, returns the rewritten list. Shortcuts:
     trailing `help` == `--help` at group level only; `ko <url>` -> `fetch <url>`;
     `ko <file>` -> `doc <file>`; `ko x <name>` -> `x list <name>`; `ko tt <name>` ->
-    `tt items <name>`; `ko yt <url>` -> `yt transcript <url>`; `ko polymarket [words]` -> `top`/`search`; `ko publish [dir]` -> `publish up [dir]`."""
+    `tt items <name>`; `ko yt <url>` -> `yt transcript <url>`; `ko hn [id]` -> `top`/`item`;
+    `ko hf [id]` -> `top`/`info`; `ko pkg <name>` -> `pkg info <name>`;
+    `ko polymarket [words]` -> `top`/`search`; `ko publish [dir]` -> `publish up [dir]`."""
     args = list(args)
     groups = {g.name for g in app.registered_groups}
     # `help` as a trailing word == --help, but only at *group* level (`ko help`, `ko exa
@@ -350,15 +370,21 @@ def _route(args: list[str]) -> list[str]:
         args.insert(0, "fetch")
     elif args[0] not in known and Path(args[0]).is_file():
         args.insert(0, "doc")
-    elif args[0] == "x" and len(args) > 1 and not args[1].startswith("-"):
-        if args[1] not in {c.name for c in x_app.registered_commands}:
-            args.insert(1, "list")
+    elif args[0] == "x":
+        if len(args) > 1 and args[1] not in ("--help", "-h"):
+            x_known = {c.name for c in x_app.registered_commands}
+            j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n"}))
+            if j < len(args) and (saw_ddash or args[j] not in x_known):
+                args.insert(1, "list")
     elif args[0] in ("tt", "todo"):
+        if args[1:] and args[1] in ("--help", "-h"):
+            return args
         tt_known = {c.name for c in tt_app.registered_commands}
-        if not args[1:]:
-            args.insert(1, "lists")  # bare `ko tt` -> your lists (house style: do the useful thing)
-        elif not args[1].startswith("-") and args[1] not in tt_known:
-            args.insert(1, "items")  # `ko tt Shopping` -> `ko tt items Shopping`
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n"}))
+        if j >= len(args):
+            args.insert(1, "lists")  # bare `ko tt` / `ko tt --json` -> lists
+        elif saw_ddash or args[j] not in tt_known:
+            args.insert(1, "items")  # `ko tt [--json] Shopping` -> `ko tt items ...`
     elif args[0] == "yt" and args[1:] and args[1] not in ("--help", "-h"):
         # `ko yt <url> [-s]` -> `ko yt transcript <url> [-s]`; subcommands pass through
         if args[1] not in {c.name for c in yt_app.registered_commands}:
@@ -367,15 +393,12 @@ def _route(args: list[str]) -> list[str]:
         # bare `ko polymarket` -> `top`; any keyword -> `search`, flags first or last
         # (`ko odds --json australia`); subcommands and --help pass through
         pm_known = {c.name for c in polymarket_app.registered_commands}
-        rest = args[1:]
-        if "--help" in rest or "-h" in rest:
+        if "--help" in args[1:] or "-h" in args[1:]:
             return args
-        j = 0
-        while j < len(rest) and rest[j].startswith("-"):
-            j += 2 if rest[j] in ("-n", "--n") else 1
-        if j < len(rest) and rest[j] in pm_known:
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n"}))
+        if j < len(args) and not saw_ddash and args[j] in pm_known:
             return args
-        args.insert(1, "search" if j < len(rest) else "top")
+        args.insert(1, "search" if j < len(args) else "top")
     elif args[0] == "publish":
         pub_known = {c.name for c in publish_app.registered_commands}
         # `ko publish` / `ko publish ./dir` / `ko publish -n foo` -> `... up ...`,
@@ -396,60 +419,51 @@ def _route(args: list[str]) -> list[str]:
                 i += 1
             else:
                 break
-        insert_at = i
-        j = i
-        saw_ddash = False
-        while j < len(args):
-            tok = args[j]
-            if tok in ("-a", "--account", "-n", "--n"):
-                j += 2
-            elif tok.startswith(("--account=", "--n=")) or tok in ("--other", "--json"):
-                j += 1
-            elif tok == "--":
-                saw_ddash = True
-                j += 1
-                break
-            elif tok.startswith("-"):
-                j += 1
-            else:
-                break
+        j, saw_ddash = _first_pos(args, i, frozenset({"-a", "--account", "-n", "--n"}))
         if j < len(args) and (saw_ddash or args[j] not in c_known):
-            args.insert(insert_at, "search")
+            args.insert(i, "search")
     elif args[0] == "models":
         m_known = {c.name for c in models_app.registered_commands}
-        if "--help" in args[1:] or "-h" in args[1:] or "--refresh" in args[1:]:
+        if args[1:] and args[1] in ("--help", "-h"):
             return args
-        # `ko models [--json] [-y N] <name>...` -> `ko models info ...`; bare `ko models` lists all.
-        j = 1
-        while j < len(args):
-            tok = args[j]
-            if tok in ("-y", "--years"):
-                j += 2
-            elif tok.startswith("--years=") or tok == "--json":
-                j += 1
-            else:
-                break
-        if j < len(args) and not args[j].startswith("-") and args[j] not in m_known:
+        # `ko models [--json] [-y N] <name>...` -> `ko models info ...`; bare `ko models [--json] [--refresh]` lists all.
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-y", "--years"}))
+        if j < len(args) and (saw_ddash or args[j] not in m_known):
             args.insert(1, "info")
     elif args[0] == "hn":
-        if "--help" in args[1:] or "-h" in args[1:]:
+        if args[1:] and args[1] in ("--help", "-h"):
             return args
-        if not args[1:]:
+        hn_known = {c.name for c in hn_app.registered_commands}
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n", "-d", "--days", "--depth"}))
+        if j >= len(args):
+            if "--help" in args[1:] or "-h" in args[1:]:
+                return args
             args.insert(1, "top")
-        elif args[1] not in {c.name for c in hn_app.registered_commands} and (
-            args[1].isdigit() or "news.ycombinator.com/item" in args[1]
-        ):
-            args.insert(1, "item")
+        elif saw_ddash or args[j] not in hn_known:
+            tok = args[j]
+            if tok.isdigit() or "news.ycombinator.com/item" in tok:
+                args.insert(1, "item")
     elif args[0] == "hf":
-        if "--help" in args[1:] or "-h" in args[1:]:
+        if args[1:] and args[1] in ("--help", "-h"):
             return args
-        if not args[1:]:
+        hf_known = {c.name for c in hf_app.registered_commands}
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n", "-d", "--date", "-w", "--week", "-m", "--month"}))
+        if j >= len(args):
+            if "--help" in args[1:] or "-h" in args[1:]:
+                return args
             args.insert(1, "top")
-        elif args[1] not in {c.name for c in hf_app.registered_commands}:
+        elif saw_ddash or args[j] not in hf_known:
             from . import hf as hf_mod
 
-            if hf_mod._ID_RE.search(args[1]):
+            if hf_mod.is_paper_ref(args[j]):
                 args.insert(1, "info")
+    elif args[0] == "pkg":
+        if args[1:] and args[1] in ("--help", "-h"):
+            return args
+        pkg_known = {c.name for c in pkg_app.registered_commands}
+        j, saw_ddash = _first_pos(args, 1, frozenset())
+        if j < len(args) and (saw_ddash or args[j] not in pkg_known):
+            args.insert(1, "info")
     return args
 
 

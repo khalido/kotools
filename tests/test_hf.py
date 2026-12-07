@@ -100,6 +100,29 @@ def test_top_week_month_and_mutual_exclusion(monkeypatch):
     bad = runner.invoke(app, ["hf", "top", "--date", "2026-12-01", "--month", "2026-12", "--json"])
     assert bad.exit_code == 2 and json.loads(bad.stderr)["code"] == "usage"
 
+    # Relative period keywords + local format validation
+    from datetime import UTC, datetime
+
+    ref = datetime(2026, 12, 7, tzinfo=UTC)
+    assert hf.normalize_period(date="today", today=ref) == ("2026-12-07", None, None)
+    assert hf.normalize_period(date="yesterday", today=ref) == ("2026-12-06", None, None)
+    assert hf.normalize_period(week="this", today=ref) == (None, "2026-W50", None)
+    assert hf.normalize_period(week="last", today=ref) == (None, "2026-W49", None)
+    assert hf.normalize_period(month="this", today=ref) == (None, None, "2026-12")
+    assert hf.normalize_period(month="last", today=ref) == (None, None, "2026-11")
+    for bad_args in (["--date", "bad-date"], ["--week", "2026-49"], ["--month", "2026-13"]):
+        r_bad = runner.invoke(app, ["hf", "top", *bad_args, "--json"])
+        assert r_bad.exit_code == 2 and json.loads(r_bad.stderr)["code"] == "usage"
+
+    # Upstream JSONDecodeError must exit 1 (not exit 2 usage)
+    class _BadJson:
+        def json(self):
+            raise json.JSONDecodeError("bad", "<html>", 0)
+
+    monkeypatch.setattr(hf, "_get", lambda path, params=None: _BadJson())
+    r_err = runner.invoke(app, ["hf", "top", "--json"])
+    assert r_err.exit_code == 1 and json.loads(r_err.stderr)["code"] == "error"
+
 
 def test_info_and_get_404_raise_lookup_error(monkeypatch):
     import json
@@ -149,7 +172,7 @@ def test_models_parses_sorts_and_cli(monkeypatch):
             ]
 
     monkeypatch.setattr(hf, "_get", lambda path, params=None: seen.append((path, params)) or _Resp())
-    out = hf.models("qwen", n=5, sort="downloads", author="Qwen", task="text-generation")
+    out = hf.models("qwen", n=5, sort="downloads", author="Qwen", task="text-generation", library="gguf")
     assert seen[0] == (
         "/api/models",
         {
@@ -159,6 +182,7 @@ def test_models_parses_sorts_and_cli(monkeypatch):
             "search": "qwen",
             "author": "Qwen",
             "pipeline_tag": "text-generation",
+            "library": "gguf",
         },
     )
     assert out[0].id == "Qwen/Qwen4-35B-A3B"
@@ -169,9 +193,10 @@ def test_models_parses_sorts_and_cli(monkeypatch):
         hf.models(sort="bogus")
 
     runner = CliRunner()
-    r = runner.invoke(app, ["hf", "models", "qwen"])
+    r = runner.invoke(app, ["hf", "models", "qwen", "coder", "-L", "gguf"])
     assert r.exit_code == 0
-    assert "Qwen/Qwen4-35B-A3B" in r.stdout and "apache-2.0" in r.stdout
+    assert "Qwen/Qwen4-35B-A3B" in r.stdout and "transformers" in r.stdout and "2026-12-01" in r.stdout
+    assert seen[-1][1]["search"] == "qwen coder" and seen[-1][1]["library"] == "gguf"
 
     rj = runner.invoke(app, ["hf", "models", "--json"])
     assert rj.exit_code == 0

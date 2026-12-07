@@ -198,22 +198,92 @@ def test_route_models_query_default():
 
 def test_route_hn_and_hf_shortcuts():
     assert cli._route(["hn"]) == ["hn", "top"]
+    assert cli._route(["hn", "--now"]) == ["hn", "top", "--now"]
+    assert cli._route(["hn", "-n", "20", "--json"]) == ["hn", "top", "-n", "20", "--json"]
     assert cli._route(["hn", "50195959"]) == ["hn", "item", "50195959"]
+    assert cli._route(["hn", "--json", "50195959"]) == ["hn", "item", "--json", "50195959"]
+    assert cli._route(["hn", "--depth", "1", "50195959"]) == ["hn", "item", "--depth", "1", "50195959"]
     assert cli._route(["hn", "https://news.ycombinator.com/item?id=50195959"]) == [
         "hn", "item", "https://news.ycombinator.com/item?id=50195959"
     ]
     assert cli._route(["hn", "search", "rust"]) == ["hn", "search", "rust"]
     assert cli._route(["hn", "serch"]) == ["hn", "serch"]  # typo never misrouted
     assert cli._route(["hn", "help"]) == ["hn", "--help"]
+    assert cli._route(["hn", "--help"]) == ["hn", "--help"]
 
     assert cli._route(["hf"]) == ["hf", "top"]
+    assert cli._route(["hf", "--week", "this"]) == ["hf", "top", "--week", "this"]
+    assert cli._route(["hf", "-n", "5", "--json"]) == ["hf", "top", "-n", "5", "--json"]
     assert cli._route(["hf", "2602.08025"]) == ["hf", "info", "2602.08025"]
+    assert cli._route(["hf", "--json", "2602.08025"]) == ["hf", "info", "--json", "2602.08025"]
     assert cli._route(["hf", "https://arxiv.org/abs/2602.08025v2"]) == [
         "hf", "info", "https://arxiv.org/abs/2602.08025v2"
     ]
+    assert cli._route(["hf", "2026.12071"]) == ["hf", "info", "2026.12071"]  # valid 4.5 arxiv id shape
+    assert cli._route(["hf", "foo2501.12345bar"]) == ["hf", "foo2501.12345bar"]  # bounded: garbage doesn't route
     assert cli._route(["hf", "models", "qwen"]) == ["hf", "models", "qwen"]
     assert cli._route(["hf", "serch"]) == ["hf", "serch"]
     assert cli._route(["hf", "help"]) == ["hf", "--help"]
+
+    assert cli._route(["tt", "--json"]) == ["tt", "lists", "--json"]
+    assert cli._route(["tt", "--json", "Shopping"]) == ["tt", "items", "--json", "Shopping"]
+    assert cli._route(["x", "--json", "ai"]) == ["x", "list", "--json", "ai"]
+    assert cli._route(["pkg", "rich", "typer"]) == ["pkg", "info", "rich", "typer"]
+    assert cli._route(["pkg", "info", "rich"]) == ["pkg", "info", "rich"]
+    assert cli._route(["pkg", "--help"]) == ["pkg", "--help"]
+    assert cli._route(["models", "--json"]) == ["models", "--json"]
+
+
+def test_die_from_does_not_misclassify_key_or_index_errors(capsys):
+    for exc in (KeyError("publishedAt"), IndexError("list index out of range")):
+        with pytest.raises(typer.Exit) as ei:
+            _cli_shared._die_from(exc, as_json=True)
+        assert ei.value.exit_code == 1
+        assert json.loads(capsys.readouterr().err)["code"] == "error"
+    with pytest.raises(typer.Exit):
+        _cli_shared._die_from(LookupError("not found"), as_json=True)
+    assert json.loads(capsys.readouterr().err)["code"] == "not_found"
+
+
+def test_die_from_maps_httpx2_errors_to_network_and_upstream(capsys):
+    import httpx2 as httpx
+
+    req = httpx.Request("GET", "https://example.com")
+    with pytest.raises(typer.Exit):
+        _cli_shared._die_from(httpx.ConnectTimeout("timed out", request=req), as_json=True)
+    assert json.loads(capsys.readouterr().err)["code"] == "network"
+    with pytest.raises(typer.Exit):
+        _cli_shared._die_from(
+            httpx.HTTPStatusError("502", request=req, response=httpx.Response(502, request=req)),
+            as_json=True,
+        )
+    assert json.loads(capsys.readouterr().err)["code"] == "upstream"
+
+
+def test_llm_help_preserves_bracket_schema_example():
+    from typer.testing import CliRunner
+
+    r = CliRunner().invoke(cli.app, ["llm", "--help"])
+    assert r.exit_code == 0
+    flat = " ".join(r.stdout.split())
+    assert "[title, speaker]" in flat
+    assert "[str|int|float|bool]" in flat
+
+
+def test_decide_missing_file_with_json_emits_json_error():
+    from typer.testing import CliRunner
+
+    r = CliRunner().invoke(cli.app, ["decide", "q?", "-f", "/tmp/definitely_missing_ko_file.txt", "--json"])
+    assert r.exit_code == 2
+    assert json.loads(r.stderr)["code"] == "usage"
+
+
+def test_llm_missing_schema_file_says_cannot_read():
+    from typer.testing import CliRunner
+
+    r = CliRunner().invoke(cli.app, ["llm", "hi", "--schema", "/tmp/definitely_missing_schema.json"])
+    assert r.exit_code == 2
+    assert "cannot read file" in r.stderr and "not valid JSON" not in r.stderr
 
 
 def test_route_known_command_and_flags_untouched():
