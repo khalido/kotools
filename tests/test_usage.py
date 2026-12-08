@@ -232,3 +232,23 @@ def test_a_provider_that_throws_is_its_balance_error_not_a_failure(monkeypatch):
     monkeypatch.setattr(um.billing, "PROVIDERS", [odd])
     d = json.loads(CliRunner().invoke(app, ["usage", "--json"]).stdout)
     assert d["limits"] and d["balances"][0]["provider"] == "odd" and d["balances"][0]["error"].startswith("TypeError")
+
+
+def test_graph_is_cached_for_15_minutes_and_invalidates_on_refresh_or_new_day(monkeypatch):
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return json.dumps(_graph(date(2026, 12, 1), date(2026, 12, 3)))
+
+    monkeypatch.setattr(um, "_tokscale", run)
+    today = date(2026, 12, 3)
+    um._graph(NOW, today)
+    um._graph(NOW + timedelta(minutes=14), today)
+    assert len(calls) == 1  # cached inside 15m
+    um._graph(NOW + timedelta(minutes=14), today, refresh=True)
+    assert len(calls) == 2  # --refresh bypasses cache
+    um._graph(NOW + timedelta(minutes=15), date(2026, 12, 4))
+    assert len(calls) == 3  # new day invalidates cache
+    um._graph(NOW + timedelta(minutes=31), date(2026, 12, 4))
+    assert len(calls) == 4  # expired after 15m

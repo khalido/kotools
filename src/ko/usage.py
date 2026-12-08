@@ -343,6 +343,31 @@ def _since(today: date) -> date:
     return min(today.replace(day=1), today - timedelta(days=TREND_DAYS - 1))
 
 
+def _graph(now: datetime, today: date, refresh: bool = False) -> dict:
+    """tokscale's local-log daily breakdown, cached for QUOTA_TTL (keyed on `today` so crossing
+    midnight never serves yesterday's bucket as today)."""
+    path = dirs.cache_dir() / "usage" / "graph.json"
+    day_key = today.isoformat()
+    try:
+        cached = json.loads(path.read_text())
+    except (OSError, ValueError):
+        cached = {}
+    t = int(now.timestamp())
+    if (
+        isinstance(cached, dict)
+        and isinstance(cached.get("graph"), dict)
+        and not refresh
+        and cached.get("today") == day_key
+        and 0 <= t - cached.get("at", 0) < QUOTA_TTL.total_seconds()
+    ):
+        return cached["graph"]
+    graph = _json(_tokscale("graph", "--since", _since(today).isoformat(), "--no-spinner"), "graph")
+    if not isinstance(graph, dict):
+        raise RuntimeError("tokscale's JSON changed shape: graph wants an object")  # noqa: TRY004 — upstream data, not our bug
+    dirs.write_atomic(path, json.dumps({"at": t, "today": day_key, "graph": graph}))
+    return graph
+
+
 def _tally(graph: dict, today: date) -> tuple[list[AgentCost], list[Day]]:
     """Per agent, today and this month; per day, the last TREND_DAYS (a day with no use is zero)."""
     month_start = today.replace(day=1)
@@ -375,18 +400,16 @@ def _balance(fn, future) -> billing.Balance:
 
 def usage(refresh: bool = False) -> Usage:
     """Limits, this month's local cost and the credit balances; every call runs side by side.
-    `refresh` asks the vendors even inside QUOTA_TTL."""
+    `refresh` skips the 15-minute cache on both limits and local usage."""
     today = datetime.now().date()  # once: a run that crosses midnight keeps one "today"; tokscale buckets days in local time
+    started = datetime.now(UTC)
     with ThreadPoolExecutor(2 + len(billing.PROVIDERS)) as pool:
-        q = pool.submit(_quota, datetime.now(UTC), refresh)
-        g = pool.submit(_tokscale, "graph", "--since", _since(today).isoformat(), "--no-spinner")
+        q = pool.submit(_quota, started, refresh)
+        g = pool.submit(_graph, started, today, refresh)
         b = [(fn, pool.submit(fn)) for fn in billing.PROVIDERS]
-        (rows, why), g_out = q.result(), g.result()
+        (rows, why), graph = q.result(), g.result()
         balances = [_balance(fn, f) for fn, f in b]
     now = datetime.now(UTC)
-    graph = _json(g_out, "graph")
-    if not isinstance(graph, dict):
-        raise RuntimeError("tokscale's JSON changed shape: graph wants an object")  # noqa: TRY004 — upstream data, not our bug
     limits = _limits(rows, now)
     agents, days_back = _tally(graph, today)
     missing = [p for p in EXPECTED if not any(lim.provider == p for lim in limits)]

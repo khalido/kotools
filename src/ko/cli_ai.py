@@ -1799,7 +1799,7 @@ def _tally_cells(t) -> list[str]:
 )
 def usage(
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
-    refresh: bool = typer.Option(False, "--refresh", help="ask the vendors now, not the 15-minute cache"),
+    refresh: bool = typer.Option(False, "--refresh", help="re-read limits and local usage now, not the 15-minute cache"),
 ) -> None:
     """Coding-agent subscriptions: limits used and where they're heading (all devices), plus this
     Mac's agent calls, tokens and API-price cost: today, this month, the last week; then what's
