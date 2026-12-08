@@ -444,16 +444,18 @@ def _matches(words: list[str], candidate: list[str]) -> bool:
 
 
 def match(query: str, catalog: list[dict]) -> list[dict]:
-    """Language models whose id or name has every word of `query` (versions exact), newest first."""
+    """Gateway models whose id or name has every word of `query` (versions exact), newest first.
+    Prefers language models when any match; falls back to embedding/other types if none do."""
     words = _norm(query).split()
     if not words:
         return []
-    hits = [
+    all_hits = [
         m
         for m in catalog
-        if m.get("type", "language") == "language"
-        and any(_matches(words, _norm(field).split()) for field in (m["id"], m.get("name", "")))
+        if any(_matches(words, _norm(field).split()) for field in (m["id"], m.get("name", "")))
     ]
+    lang_hits = [m for m in all_hits if m.get("type", "language") == "language"]
+    hits = lang_hits or all_hits
     return sorted(hits, key=lambda m: m.get("released") or m.get("created") or 0, reverse=True)
 
 

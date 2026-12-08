@@ -788,3 +788,30 @@ def test_route_arxiv_bare_id_and_url():
     ]
     assert cli._route(["arxiv", "search", "pm2.5"]) == ["arxiv", "search", "pm2.5"]
     assert cli._route(["arxiv", "--help"]) == ["arxiv", "--help"]
+
+
+def test_quick_fixes_refs_shorthand_hf_prefix_and_embedding_models(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko import hf, models, refs
+
+    assert refs.normalize_url("sveltejs/kit") == "https://github.com/sveltejs/kit"
+    assert refs.repo_name("sveltejs/kit") == "kit"
+
+    # Bad URL must fail BEFORE creating refs_dir
+    target = tmp_path / "never_created"
+    monkeypatch.setenv("KO_REFS_DIR", str(target))
+    r = CliRunner().invoke(cli.app, ["refs", "add", "bad:"])
+    assert r.exit_code == 2 and not target.exists()
+
+    # hf accepts arxiv: prefix and hf.co URLs
+    assert hf.is_paper_ref("arxiv:2501.11120") is True
+    assert hf.paper_id("https://hf.co/papers/2501.11120") == "2501.11120"
+
+    # models.match prefers language models but falls back to embedding models when none match
+    cat = [
+        {"id": "google/gemini-4-argon", "name": "Gemini 4 Argon", "type": "language", "released": 200},
+        {"id": "google/gemini-embedding-001", "name": "Gemini Embedding", "type": "embedding", "released": 300},
+    ]
+    assert models.match("gemini", cat)[0]["id"] == "google/gemini-4-argon"
+    assert models.match("gemini embedding", cat)[0]["id"] == "google/gemini-embedding-001"

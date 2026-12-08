@@ -27,9 +27,9 @@ DEFAULT_TOP_N = 10
 DEFAULT_SEARCH_N = 10
 
 _ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
-_BARE_ID_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v\d+)?$")
+_BARE_ID_RE = re.compile(r"^(?:arxiv:)?(\d{4}\.\d{4,5})(?:v\d+)?$", re.IGNORECASE)
 _PAPER_URL_RE = re.compile(
-    r"^https?://(?:www\.)?(?:arxiv\.org/(?:abs|pdf|html)/|huggingface\.co/papers/)(\d{4}\.\d{4,5})(?:v\d+)?(?:\.(?:pdf|md))?(?:[/?#].*)?$"
+    r"^https?://(?:www\.)?(?:arxiv\.org/(?:abs|pdf|html)/|(?:huggingface\.co|hf\.co)/papers/)(\d{4}\.\d{4,5})(?:v\d+)?(?:\.(?:pdf|md))?(?:[/?#].*)?$"
 )
 _WEEK_RE = re.compile(r"^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$")
 _MONTH_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")

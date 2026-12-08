@@ -122,8 +122,20 @@ def remember_extra(url: str) -> bool:
     return True
 
 
+_GH_SHORTHAND_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
+
+
+def normalize_url(ref: str) -> str:
+    """Accept a full git URL or GitHub `owner/repo` shorthand (`sveltejs/kit` → https://github.com/sveltejs/kit)."""
+    s = ref.strip()
+    if m := _GH_SHORTHAND_RE.match(s):
+        return f"https://github.com/{m.group(1)}/{m.group(2).removesuffix('.git')}"
+    return s
+
+
 def repo_name(url: str) -> str:
-    """Repo folder name from a git URL: last path segment, .git stripped."""
+    """Repo folder name from a git URL or `owner/repo`: last path segment, .git stripped."""
+    url = normalize_url(url)
     name = url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
     if not name or ":" in name:
         raise ValueError(f"cannot derive a repo name from {url!r}")

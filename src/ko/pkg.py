@@ -1,10 +1,11 @@
-"""`ko pkg info`: one npm or PyPI package, looked up deterministically.
+"""`ko pkg info`: one npm, PyPI, or GitHub (`owner/repo`) package, looked up deterministically.
 
 deps.dev (Google, public, no key) gives the facts: every version with its date, licence,
 advisories, provenance, the GitHub project's stars and OpenSSF Scorecard. The registry itself
-(PyPI JSON, npm) is the authority on the latest version: deps.dev's "default" can be a
-pre-release (httpx 1.0.0.dev6 while PyPI says 0.28.1). GitHub adds the last push and the
-release notes. The lockfile in the current repo says which version you're on.
+(PyPI JSON, npm) is the authority on the latest version (plus npm dist-tags and peerDependencies).
+GitHub adds the last push, release notes, and direct `owner/repo` lookup for frameworks/harnesses
+not published to npm or PyPI. The lockfile (uv.lock, package-lock.json, pnpm-lock.yaml, bun.lock)
+says which version this repo is on.
 """
 
 from __future__ import annotations
@@ -64,6 +65,8 @@ class PkgInfo:
     homepage: str
     notes_url: str  # release notes for latest, or the changelog
     notes: list[str] = field(default_factory=list)  # their first lines
+    dist_tags: dict[str, str] = field(default_factory=dict)  # npm non-latest dist-tags (next, beta, canary...)
+    peer_dependencies: dict[str, str] = field(default_factory=dict)  # npm peerDependencies on latest
 
 
 def _get(url: str, **kw) -> httpx.Response:
@@ -84,14 +87,32 @@ def _deps_package(system: str, name: str) -> dict | None:
     return r.raise_for_status().json()
 
 
+_GH_SLUG_RE = re.compile(r"^(?:(?:gh|github):|https?://(?:www\.)?github\.com/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+
+
+def _github_slug(query: str) -> str | None:
+    """Parse `owner/repo`, `gh:owner/repo`, or a github.com URL (never matches `@scope/pkg`)."""
+    s = query.strip()
+    if s.startswith(("@", "npm:", "pypi:")):
+        return None
+    if "/" not in s:
+        return None
+    if m := _GH_SLUG_RE.match(s):
+        return f"{m.group(1)}/{m.group(2)}"
+    return None
+
+
 def systems_for(query: str) -> list[tuple[str, str]]:
-    """(system, name) pairs to look up: `npm:x`/`pypi:x` pin one; `@scope/x` is npm; a name in
-    this repo's lockfile goes to that ecosystem; else both are tried."""
+    """(system, name) pairs to look up: `npm:x`/`pypi:x` pin one; `@scope/x` is npm;
+    `owner/repo` / `gh:owner/repo` / github.com URL is GitHub; a name in this repo's lockfile
+    goes to that ecosystem; else both npm and PyPI are tried."""
     for s in SYSTEMS:
         if query.startswith(f"{s}:"):
             return [(s, query.removeprefix(f"{s}:"))]
     if query.startswith("@"):
         return [("npm", query)]
+    if slug := _github_slug(query):
+        return [("github", slug)]
     here = [s for s in SYSTEMS if locked_version(s, query)]
     return [(s, query) for s in (here or SYSTEMS)]
 
@@ -115,16 +136,37 @@ def _vkey(system: str, v: str):
 
 
 def _registry_latest(system: str, name: str) -> tuple[str, str, dict]:
-    """The registry's own latest version, its upload time (PyPI only; npm's /latest has none), and
-    PyPI project_urls (npm: the repository directory)."""
+    """The registry's own latest version, its upload time (PyPI only; npm's abbreviated doc has
+    none), and extras (PyPI project_urls; npm repository directory, dist_tags, peer_dependencies)."""
     if system == "pypi":
         d = _get(f"https://pypi.org/pypi/{name}/json").raise_for_status().json()
         info = d["info"]
         files = (d.get("releases") or {}).get(info["version"]) or [{}]
         return info["version"], files[0].get("upload_time_iso_8601", ""), info.get("project_urls") or {}
-    d = _get(f"https://registry.npmjs.org/{name.replace('/', '%2F')}/latest").raise_for_status().json()
+    enc = name.replace("/", "%2F")
+    r = _get(
+        f"https://registry.npmjs.org/{enc}",
+        headers={"Accept": "application/vnd.npm.install-v1+json"},
+    )
+    if r.status_code == 200:
+        doc = r.json()
+        tags = doc.get("dist-tags") or {}
+        latest = tags.get("latest") or ""
+        if latest:
+            vmeta = (doc.get("versions") or {}).get(latest) or {}
+            repo = vmeta.get("repository") or {}
+            other_tags = {k: v for k, v in tags.items() if k != "latest" and v != latest}
+            return latest, "", {
+                "directory": repo.get("directory", "") if isinstance(repo, dict) else "",
+                "dist_tags": other_tags,
+                "peer_dependencies": dict(vmeta.get("peerDependencies") or {}),
+            }
+    d = _get(f"https://registry.npmjs.org/{enc}/latest").raise_for_status().json()
     repo = d.get("repository") or {}
-    return d["version"], "", {"directory": repo.get("directory", "")} if isinstance(repo, dict) else {}
+    return d["version"], "", {
+        "directory": repo.get("directory", "") if isinstance(repo, dict) else "",
+        "peer_dependencies": dict(d.get("peerDependencies") or {}),
+    }
 
 
 def _downloads(system: str, name: str) -> int | None:
@@ -150,8 +192,42 @@ def _norm_py(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _pnpm_locked(text: str, name: str) -> str:
+    """Extract a locked version from pnpm-lock.yaml (v6–v9) without a YAML dependency."""
+    esc = re.escape(name)
+    # importers / root dependencies block:
+    #   'svelte':
+    #     specifier: ^5.0.0
+    #     version: 5.12.0(...)
+    m = re.search(
+        rf"(?m)^[ \t]+['\"]?{esc}['\"]?:\s*\n(?:[ \t]+specifier:.*\n)?[ \t]+version:\s*['\"]?([^'\"\s(]+)",
+        text,
+    )
+    if m:
+        return m.group(1)
+    # Fallback: packages section (`  svelte@5.12.0:` or `  '/svelte@5.12.0':`)
+    m2 = re.search(rf"(?m)^[ \t]+['\"]?/?{esc}@([^'\"\s(:]+)", text)
+    return m2.group(1) if m2 else ""
+
+
+def _bun_locked(text: str, name: str) -> str:
+    """Extract a locked version from Bun's JSONC `bun.lock`."""
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", text)
+    try:
+        data = json.loads(cleaned)
+    except ValueError:
+        return ""
+    entry = (data.get("packages") or {}).get(name)
+    if isinstance(entry, list) and entry and isinstance(entry[0], str):
+        # Format: "<name>@<version>" (scoped packages have leading @, so rsplit once)
+        _, _, ver = entry[0].rpartition("@")
+        return ver
+    return ""
+
+
 def locked_version(system: str, name: str) -> str:
-    """The version this repo (cwd or a parent) locks, from uv.lock or package-lock.json."""
+    """The version this repo (cwd or a parent) locks, from uv.lock, package-lock.json,
+    pnpm-lock.yaml, or bun.lock."""
     if system == "pypi":
         lock = _find_up("uv.lock")
         if lock:
@@ -159,9 +235,14 @@ def locked_version(system: str, name: str) -> str:
                 if _norm_py(p["name"]) == _norm_py(name):
                     return p.get("version", "")
         return ""
-    lock = _find_up("package-lock.json")
-    if lock:
+    if system != "npm":
+        return ""
+    if lock := _find_up("package-lock.json"):
         return (json.loads(lock.read_text()).get("packages", {}).get(f"node_modules/{name}") or {}).get("version", "")
+    if lock := _find_up("pnpm-lock.yaml"):
+        return _pnpm_locked(lock.read_text(), name)
+    if lock := _find_up("bun.lock"):
+        return _bun_locked(lock.read_text(), name)
     return ""
 
 
@@ -272,9 +353,63 @@ def _github(repo: str) -> str:
 # --- the lookup --------------------------------------------------------------------------
 
 
+def _one_github(slug: str, *, notes: bool) -> PkgInfo:
+    """Direct GitHub repo lookup for frameworks/harnesses not on npm or PyPI."""
+    repo_url = f"https://github.com/{slug}"
+    headers = _gh_headers()
+    with ThreadPoolExecutor() as pool:
+        repo_f = pool.submit(_get, f"https://api.github.com/repos/{slug}", headers=headers)
+        rels_f = pool.submit(_get, f"https://api.github.com/repos/{slug}/releases?per_page=30", headers=headers)
+        proj_f = pool.submit(_project, repo_url)
+        repo_r = repo_f.result()
+        if repo_r.status_code == 404:
+            raise LookupError(f"no GitHub repository {slug!r}")
+        meta = repo_r.raise_for_status().json()
+        rels_r = rels_f.result()
+        rels = rels_r.json() if rels_r.status_code == 200 and isinstance(rels_r.json(), list) else []
+        project = proj_f.result()
+
+    stable_rels = [r for r in rels if not r.get("draft") and not r.get("prerelease")]
+    top_rel = stable_rels[0] if stable_rels else (rels[0] if rels else None)
+    year_ago = (datetime.now(UTC) - timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%S")
+    lic = (meta.get("license") or {}).get("spdx_id") or ""
+    licenses = [lic] if lic and lic != "NOASSERTION" else []
+    notes_url = top_rel.get("html_url", "") if top_rel else ""
+    head = _head(top_rel.get("body") or "") if (top_rel and notes) else []
+    return PkgInfo(
+        system="github",
+        name=meta.get("full_name") or slug,
+        latest=(top_rel.get("tag_name") or "—") if top_rel else "—",
+        released=_date((top_rel.get("published_at") or top_rel.get("created_at") or "") if top_rel else ""),
+        floor_pick="",
+        locked="",
+        locked_advisories=[],
+        advisories=[],
+        description=(meta.get("description") or "").strip(),
+        licenses=licenses,
+        deprecated="archived" if meta.get("archived") else "",
+        provenance=False,
+        releases_1y=sum(1 for r in stable_rels if (r.get("published_at") or "") >= year_ago),
+        recent=[(r.get("tag_name") or "", _date(r.get("published_at") or "")) for r in stable_rels[1:5]],
+        downloads_week=None,
+        repo=repo_url,
+        stars=meta.get("stargazers_count"),
+        open_issues=meta.get("open_issues_count"),
+        scorecard=(project.get("scorecard") or {}).get("overallScore"),
+        pushed=_date(meta.get("pushed_at") or ""),
+        homepage=(meta.get("homepage") or "").strip(),
+        notes_url=notes_url,
+        notes=head,
+    )
+
+
 def info(query: str, *, notes: bool = True) -> list[PkgInfo]:
-    """Every ecosystem where `query` exists (usually one). Raises LookupError when none."""
-    found = [(s, n, p) for s, n in systems_for(query) if (p := _deps_package(s, n))]
+    """Every ecosystem where `query` exists (usually one). Accepts npm, PyPI, or GitHub `owner/repo`.
+    Raises LookupError when none."""
+    targets = systems_for(query)
+    if len(targets) == 1 and targets[0][0] == "github":
+        return [_one_github(targets[0][1], notes=notes)]
+    found = [(s, n, p) for s, n in targets if (p := _deps_package(s, n))]
     if not found:
         raise LookupError(f"no npm or PyPI package named {query!r}")
     return [_one(s, n, p, notes=notes) for s, n, p in found]
@@ -351,4 +486,6 @@ def _one(system: str, name: str, pkg: dict, *, notes: bool) -> PkgInfo:
         homepage=homepage,
         notes_url=notes_url,
         notes=head,
+        dist_tags=extra.get("dist_tags") or {},
+        peer_dependencies=extra.get("peer_dependencies") or {},
     )

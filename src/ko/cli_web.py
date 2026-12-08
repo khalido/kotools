@@ -35,6 +35,7 @@ flight_mod = lazy("flight")
 fetch_mod = lazy("fetch")
 hf_mod = lazy("hf")
 hn_mod = lazy("hn")
+llms_mod = lazy("llms")
 papers_mod = lazy("papers")
 pkg_mod = lazy("pkg")
 polymarket_mod = lazy("polymarket")
@@ -134,11 +135,14 @@ app.add_typer(
     rich_help_panel=PANEL_META,
 )
 
-pkg_app = _NetTyper(help="npm/PyPI packages: `ko pkg <name>...` (or `info`) (no key).")
+pkg_app = _NetTyper(
+    help="npm, PyPI, or GitHub (`owner/repo`) packages: `ko pkg <name>...` (or `info`) (no key).",
+    no_args_is_help=True,
+)
 app.add_typer(
     pkg_app,
     name="pkg",
-    short_help="npm / PyPI package versions, advisories, and release notes.",
+    short_help="npm / PyPI / GitHub repo versions, advisories, and release notes.",
     rich_help_panel=PANEL_WEB,
 )
 
@@ -1803,7 +1807,9 @@ def yt_channel(
 
 @pkg_app.command("info")
 def pkg_info(
-    names: list[str] = typer.Argument(..., help="package names; `npm:x` / `pypi:x` to pick one; several = a comparison table"),
+    names: list[str] = typer.Argument(
+        ..., help="package names (`npm:x`, `pypi:x`, or GitHub `owner/repo`); several = a comparison table"
+    ),
     as_json: bool = typer.Option(False, "--json", help="an array, one object per package found; {query, error, code} for a miss"),
 ) -> None:
     """Latest version and date (and what the release-age floor picks), this repo's locked version, advisories, stars, last push, release notes."""
@@ -1846,8 +1852,12 @@ def _pkg_activity(p) -> str:
         for x in [
             f"{_big(p.stars)}★" if p.repo else "no GitHub repo",
             f"last push {p.pushed}" if p.pushed else "",
-            f"{p.releases_1y} releases in a year",
-            f"{_big(p.downloads_week)}/week" if p.downloads_week is not None else "downloads unavailable",
+            f"{p.releases_1y} releases in a year" if p.releases_1y or p.system != "github" else "",
+            (
+                f"{_big(p.downloads_week)}/week"
+                if p.downloads_week is not None
+                else ("" if p.system == "github" else "downloads unavailable")
+            ),
         ]
         if x
     )
@@ -1856,7 +1866,7 @@ def _pkg_activity(p) -> str:
 def _pkg_lines(p, links: bool) -> list[str]:
     head = f"{p.name} ({p.system})  {p.latest}  {p.released or 'date not indexed yet'}"
     if p.floor_pick:
-        head += f"  under the {pkg_mod.FLOOR_DAYS}-day floor, {"npm" if p.system == "npm" else "uv"} picks {p.floor_pick}"
+        head += f"  under the {pkg_mod.FLOOR_DAYS}-day floor, {'npm' if p.system == 'npm' else 'uv'} picks {p.floor_pick}"
     out = [head]
     if p.description:
         out.append(p.description)
@@ -1869,7 +1879,7 @@ def _pkg_lines(p, links: bool) -> list[str]:
             for x in [
                 ", ".join(p.licenses) or "no licence listed",
                 f"scorecard {p.scorecard:g}" if p.scorecard is not None else "",
-                "provenance verified" if p.provenance else "no provenance",
+                "provenance verified" if p.provenance else ("" if p.system == "github" else "no provenance"),
                 f"{p.open_issues} open issues" if p.open_issues is not None else "",
             ]
             if x
@@ -1883,6 +1893,10 @@ def _pkg_lines(p, links: bool) -> list[str]:
             out += [f"  {a.cvss if a.cvss is not None else '–':>4}  {_link(a.title or a.id, a.url, links)}" for a in advs[:5]]
     if p.recent:
         out.append("earlier: " + " · ".join(f"{v} {d}" for v, d in p.recent))
+    if p.dist_tags:
+        out.append("tags   " + " · ".join(f"{k}={v}" for k, v in list(p.dist_tags.items())[:6]))
+    if p.peer_dependencies:
+        out.append("peers  " + " · ".join(f"{k} {v}" for k, v in list(p.peer_dependencies.items())[:6]))
     if p.repo:
         out.append(f"repo   {p.repo}")
     if p.homepage and p.homepage.rstrip("/") != p.repo:
@@ -1908,6 +1922,74 @@ def _pkg_table(pkgs: list) -> list[str]:
             str(len(p.advisories)) + (f" (yours {len(p.locked_advisories)})" if p.locked != p.latest and p.locked_advisories else ""),
         ])
     return _table(rows)
+
+
+@app.command(
+    "llms",
+    short_help="Discover and fetch /llms.txt for a docs site, package, repo, or local project.",
+    rich_help_panel=PANEL_WEB,
+)
+def llms_cmd(
+    target: str = typer.Argument(
+        ".",
+        help="domain/URL (svelte.dev), package (npm:ai, pypi:pydantic-ai), GitHub owner/repo, or local repo dir (default: '.')",
+    ),
+    full: bool = typer.Option(False, "--full", help="prefer /llms-full.txt over /llms.txt"),
+    grep: str | None = typer.Option(None, "--grep", "-g", help="filter llms.txt lines/links matching this text"),
+    links: bool = typer.Option(False, "--links", "-l", help="emit TSV of links (title, url, description) instead of raw markdown"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="write output to this path"),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
+) -> None:
+    """Fetch `/llms.txt` for a docs site, package, or GitHub repo — or pass a local directory
+    (e.g. `ko llms .`) to probe `/llms.txt` across its `package.json` / `pyproject.toml` deps."""
+    p = Path(target).expanduser()
+    if p.is_dir():
+        found = llms_mod.scan_deps(p)
+        if not found:
+            _no_results(f"No llms.txt endpoints found for dependencies in {p}.", as_json)
+        if as_json:
+            _emit_json(found)
+            return
+        typer.echo(f"[{len(found)} dep(s) with llms.txt in {p}]", err=True)
+        for item in found:
+            typer.echo(f"{item.dep}\t{item.ecosystem}\t{item.url}")
+        return
+
+    doc = llms_mod.fetch(target, full=full)
+    if links:
+        rows = doc.links
+        if grep:
+            needle = grep.lower()
+            rows = [
+                lk
+                for lk in rows
+                if needle in lk.title.lower() or needle in lk.url.lower() or needle in lk.description.lower()
+            ]
+        if not rows:
+            _no_results(f"No matching links in {doc.url}.", as_json)
+        if as_json:
+            _emit_json(rows)
+            return
+        typer.echo(f"[{doc.url} · {len(rows)} link(s)]", err=True)
+        for lk in rows:
+            typer.echo(f"{_tsv_cell(lk.title)}\t{lk.url}\t{_tsv_cell(lk.description)}")
+        return
+
+    text = llms_mod.filter_text(doc.text, grep) if grep else doc.text
+    if grep and not text.strip():
+        _no_results(f"No lines matching {grep!r} in {doc.url}.", as_json)
+    if as_json:
+        _emit_json({
+            "target": doc.target,
+            "url": doc.url,
+            "full_url": doc.full_url,
+            "tokens": len(text) // 4,
+            "links": [asdict(lk) for lk in doc.links],
+            "text": text,
+        })
+        return
+    typer.echo(f"[{doc.url} · ~{len(text) // 4:,} tokens · {len(doc.links)} links]", err=True)
+    _write_doc(text, out)
 
 
 # --- polymarket commands ---

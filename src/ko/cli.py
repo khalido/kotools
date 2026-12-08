@@ -203,7 +203,7 @@ def refs_setup() -> None:
 
 @refs_app.command("add")
 def refs_add(
-    url: str = typer.Argument(..., help="git URL to clone, e.g. https://github.com/owner/repo"),
+    url: str = typer.Argument(..., help="git URL or GitHub `owner/repo` shorthand, e.g. sveltejs/kit"),
     note: str = typer.Option(
         "(no deep dive yet)", "--note", help="one-line note for the CLAUDE.md repo list"
     ),
@@ -212,12 +212,13 @@ def refs_add(
     restores it on any machine), and stub an entry in the folder's CLAUDE.md."""
     from . import refs as refs_mod
 
-    base = refs_mod.refs_dir()
-    base.mkdir(parents=True, exist_ok=True)
     try:
+        url = refs_mod.normalize_url(url)
         name = refs_mod.repo_name(url)
     except ValueError as e:
         _die(str(e), code="usage")
+    base = refs_mod.refs_dir()
+    base.mkdir(parents=True, exist_ok=True)
     if (base / name).exists():
         _die(f"{base / name} already exists")
     res = refs_mod.clone(base, url)

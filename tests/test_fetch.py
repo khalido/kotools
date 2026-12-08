@@ -879,3 +879,41 @@ def test_fetch_arxiv_url_falls_back_to_pdf_when_html_raises(monkeypatch):
     r = fetch.fetch("https://arxiv.org/abs/2401.12345", save=False)
     assert r.source == "pdf" and r.text == "PDF body"
     assert seen == ["https://arxiv.org/pdf/2401.12345"]
+
+
+def test_fetch_github_blob_readme_and_releases(monkeypatch):
+    from ko import pkg as pkg_mod
+
+    monkeypatch.setattr(pkg_mod, "_gh_headers", dict)
+    routes = {
+        "https://raw.githubusercontent.com/vercel/ai/main/README.md": httpx.Response(
+            200, text="# Raw File\nhello", request=httpx.Request("GET", "https://raw.githubusercontent.com/vercel/ai/main/README.md")
+        ),
+        "https://api.github.com/repos/vercel/ai": httpx.Response(
+            200,
+            json={"description": "AI SDK", "stargazers_count": 15000, "license": {"spdx_id": "Apache-2.0"}, "pushed_at": "2026-12-01T00:00:00Z"},
+            request=httpx.Request("GET", "https://api.github.com/repos/vercel/ai"),
+        ),
+        "https://api.github.com/repos/vercel/ai/readme": httpx.Response(
+            200, text="# Vercel AI SDK\nDocs body", request=httpx.Request("GET", "https://api.github.com/repos/vercel/ai/readme")
+        ),
+        "https://api.github.com/repos/vercel/ai/releases/tags/v6.0.0": httpx.Response(
+            200,
+            json={"tag_name": "v6.0.0", "name": "AI SDK 6", "published_at": "2026-11-10T00:00:00Z", "body": "Big release"},
+            request=httpx.Request("GET", "https://api.github.com/repos/vercel/ai/releases/tags/v6.0.0"),
+        ),
+    }
+    monkeypatch.setattr(
+        fetch.httpx,
+        "get",
+        lambda url, **kw: routes.get(str(url), httpx.Response(404, request=httpx.Request("GET", str(url)))),
+    )
+
+    r_blob = fetch.fetch("https://github.com/vercel/ai/blob/main/README.md")
+    assert r_blob.source == "github" and r_blob.text == "# Raw File\nhello"
+
+    r_repo = fetch.fetch("https://github.com/vercel/ai")
+    assert r_repo.source == "github" and "15,000★" in r_repo.text and "# Vercel AI SDK" in r_repo.text
+
+    r_rel = fetch.fetch("https://github.com/vercel/ai/releases/tag/v6.0.0")
+    assert r_rel.source == "github" and "# v6.0.0 — AI SDK 6 (2026-11-10)" in r_rel.text and "Big release" in r_rel.text

@@ -114,7 +114,24 @@ _ARXIV_RE = re.compile(r"arxiv\.org/(?:abs|html)/(\d{4}\.\d{4,5})(?:v\d+)?")
 _ARXIV_MIN_CHARS = 2000
 # DOI links (doi.org URLs, doi: prefix, or a bare DOI) — publisher landing pages 403
 # or extract to nothing, so resolve the open-access copy via OpenAlex first.
-# [^\s?#] stops before query strings/fragments (?utm=… isn't part of the DOI).
+# GitHub URLs: blob → raw.githubusercontent.com; repo root / releases → GitHub API markdown.
+_GH_BLOB_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+)/blob/([^/\s]+)/(.+?)(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+_GH_REPO_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?(?:/tree/[^/\s]+)?/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+_GH_RELEASE_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+)/releases(?:/tag/([^/\s?#]+))?/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+_GH_RESERVED = frozenset({
+    "about", "collections", "enterprise", "explore", "features", "issues", "login",
+    "marketplace", "new", "notifications", "orgs", "pricing", "pulls", "search",
+    "security", "settings", "signup", "sponsors", "topics", "trending", "users",
+})
 _DOI_RE = re.compile(r"(?:doi\.org/|doi:|^)(10\.\d{4,}/[^\s?#]+)", re.IGNORECASE)
 # YouTube URLs — routed to the transcript path. We check the domain early and deterministically.
 # Deliberately fails loud (no trafilatura fallback) when no transcript exists — the description
@@ -700,6 +717,113 @@ def fetch(
     return result
 
 
+def _fetch_github(url: str) -> Fetched | None:
+    """Clean extraction for GitHub blob files, repo roots (README), and releases.
+    Returns None when the URL isn't one of those shapes or GitHub API fails (falls back to HTML)."""
+    if m := _GH_BLOB_RE.match(url):
+        owner, repo, ref, path = m.groups()
+        if owner.lower() in _GH_RESERVED:
+            return None
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+        resp = httpx.get(raw_url, headers=UA, timeout=30, follow_redirects=True)
+        if resp.status_code == 200:
+            return Fetched(
+                text=resp.text,
+                source="github",
+                note=f"github raw {owner}/{repo}/{path}",
+                title=path.rsplit("/", 1)[-1],
+            )
+        return None
+
+    from . import pkg as pkg_mod
+
+    gh_headers = {**UA, **pkg_mod._gh_headers()}
+    if m := _GH_RELEASE_RE.match(url):
+        owner, repo, tag = m.groups()
+        if owner.lower() in _GH_RESERVED:
+            return None
+        api_url = (
+            f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}"
+            if tag
+            else f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=5"
+        )
+        try:
+            resp = httpx.get(api_url, headers=gh_headers, timeout=20, follow_redirects=True)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        rels = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if not rels:
+            return None
+        blocks = []
+        for rel in rels:
+            rtag = rel.get("tag_name") or ""
+            rname = rel.get("name") or ""
+            rdate = (rel.get("published_at") or "")[:10]
+            head = f"# {rtag}" + (f" — {rname}" if rname and rname != rtag else "") + (f" ({rdate})" if rdate else "")
+            body = (rel.get("body") or "").strip()
+            blocks.append(f"{head}\n\n{body}" if body else head)
+        return Fetched(
+            text="\n\n---\n\n".join(blocks),
+            source="github",
+            note=f"github releases {owner}/{repo}" + (f" {tag}" if tag else ""),
+            title=f"{owner}/{repo} releases",
+        )
+
+    if m := _GH_REPO_RE.match(url):
+        owner, repo = m.groups()
+        if owner.lower() in _GH_RESERVED:
+            return None
+        try:
+            meta_r = httpx.get(
+                f"https://api.github.com/repos/{owner}/{repo}",
+                headers=gh_headers,
+                timeout=15,
+                follow_redirects=True,
+            )
+            readme_r = httpx.get(
+                f"https://api.github.com/repos/{owner}/{repo}/readme",
+                headers={**gh_headers, "Accept": "application/vnd.github.raw+json"},
+                timeout=20,
+                follow_redirects=True,
+            )
+        except httpx.HTTPError:
+            return None
+        if readme_r.status_code != 200:
+            return None
+        header_lines: list[str] = []
+        if meta_r.status_code == 200:
+            try:
+                meta = meta_r.json()
+            except ValueError:
+                meta = {}
+            desc = (meta.get("description") or "").strip()
+            stars = meta.get("stargazers_count")
+            lic = (meta.get("license") or {}).get("spdx_id") or ""
+            pushed = (meta.get("pushed_at") or "")[:10]
+            home = (meta.get("homepage") or "").strip()
+            facts = [
+                f"{stars:,}★" if isinstance(stars, int) else "",
+                lic if lic and lic != "NOASSERTION" else "",
+                f"pushed {pushed}" if pushed else "",
+                home,
+            ]
+            header_lines.append(f"<!-- github: {owner}/{repo} · " + " · ".join(f for f in facts if f) + " -->")
+            if desc:
+                header_lines.append(f"> {desc}")
+        body = readme_r.text.strip()
+        text = ("\n\n".join(header_lines) + "\n\n" + body) if header_lines else body
+        return Fetched(
+            text=text,
+            source="github",
+            note=f"github readme {owner}/{repo}",
+            title=f"{owner}/{repo}",
+        )
+    return None
+
+
 def _fetch(
     url: str,
     archive: bool = False,
@@ -745,6 +869,8 @@ def _fetch(
         return _archive_is(url)
     if archive:
         return _wayback(url, date)
+    if gh_res := _fetch_github(url):
+        return gh_res
     if not _live_only and (doi_m := _DOI_RE.search(url)):
         # try the OA copy (OpenAlex = Unpaywall's data) before the publisher's landing page
         doi = doi_m.group(1)

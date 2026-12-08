@@ -159,3 +159,72 @@ def test_cli_empty_name_is_usage_and_all_missed_errors_as_json(fake_web, tmp_pat
     assert r.exit_code == 2 and json.loads(r.stderr)["code"] == "usage"
     r = runner.invoke(app, ["pkg", "info", "nope", "--json"])
     assert r.exit_code == 1 and json.loads(r.stderr)["code"] == "not_found"
+
+
+def test_pnpm_and_bun_lockfile_detection(tmp_path, monkeypatch):
+    pdir = tmp_path / "pnpm"
+    pdir.mkdir()
+    (pdir / "pnpm-lock.yaml").write_text(
+        "importers:\n  .:\n    dependencies:\n      '@ai-sdk/svelte':\n"
+        "        specifier: ^4.0.0\n        version: 4.1.2(svelte@5.12.0)\n"
+        "packages:\n  svelte@5.12.0:\n    resolution: {}\n"
+    )
+    monkeypatch.chdir(pdir)
+    assert pkg.locked_version("npm", "@ai-sdk/svelte") == "4.1.2"
+    assert pkg.locked_version("npm", "svelte") == "5.12.0"
+
+    bdir = tmp_path / "bun"
+    bdir.mkdir()
+    (bdir / "bun.lock").write_text(
+        '{\n  "packages": {\n    "@ai-sdk/svelte": ["@ai-sdk/svelte@4.2.0", "", {}, ""],\n'
+        '    "svelte": ["svelte@5.14.0", "", {}, ""],\n  },\n}\n'
+    )
+    monkeypatch.chdir(bdir)
+    assert pkg.locked_version("npm", "@ai-sdk/svelte") == "4.2.0"
+    assert pkg.locked_version("npm", "svelte") == "5.14.0"
+
+
+def test_github_repo_lookup_and_systems_for(monkeypatch):
+    assert pkg.systems_for("pydantic/pydantic-ai") == [("github", "pydantic/pydantic-ai")]
+    assert pkg.systems_for("gh:vercel/ai") == [("github", "vercel/ai")]
+    assert pkg.systems_for("https://github.com/vercel/ai") == [("github", "vercel/ai")]
+    assert pkg.systems_for("@ai-sdk/svelte") == [("npm", "@ai-sdk/svelte")]
+
+    routes = {
+        "https://api.github.com/repos/acme/harness": {
+            "full_name": "acme/harness",
+            "description": "Fast agent harness",
+            "stargazers_count": 4200,
+            "open_issues_count": 19,
+            "pushed_at": "2026-12-01T10:00:00Z",
+            "homepage": "https://harness.dev",
+            "license": {"spdx_id": "MIT"},
+            "archived": False,
+        },
+        "https://api.github.com/repos/acme/harness/releases?per_page=30": [
+            {
+                "tag_name": "v0.9.0",
+                "published_at": _days_ago(5),
+                "html_url": "https://github.com/acme/harness/releases/tag/v0.9.0",
+                "body": "## Highlights\n* Fast streaming",
+                "draft": False,
+                "prerelease": False,
+            }
+        ],
+    }
+    monkeypatch.setattr(pkg, "_get", lambda url, **kw: _Resp(200, routes[url]) if url in routes else _Resp(404, {}))
+    pkg._gh_headers.cache_clear()
+    monkeypatch.setenv("GITHUB_TOKEN", "fake")
+
+    [p] = pkg.info("acme/harness")
+    assert (p.system, p.name, p.latest, p.stars, p.licenses) == ("github", "acme/harness", "v0.9.0", 4200, ["MIT"])
+    assert p.notes == ["## Highlights", "* Fast streaming"]
+
+    with pytest.raises(LookupError, match="no GitHub repository"):
+        pkg.info("acme/missing")
+
+
+def test_bare_pkg_prints_help():
+    r = runner.invoke(app, ["pkg"])
+    assert r.exit_code in (0, 2)
+    assert "Usage:" in r.output and "info" in r.output

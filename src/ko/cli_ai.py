@@ -635,11 +635,14 @@ def models_cmd(
 def models_info(
     queries: list[str] = typer.Argument(..., help="model names, fuzzy: sonnet, 'glm flash', kimi; several = a comparison table"),
     years: int = typer.Option(1, "--years", "-y", min=0, help="HN window in years (0 = all time)"),
+    refresh: bool = typer.Option(False, "--refresh", help="also refresh the local model catalogs"),
     as_json: bool = typer.Option(False, "--json", help="one name: an object; several: an array, {query, error, code} for a miss"),
 ) -> None:
     """The newest gateway model matching a name: price, context, each host's speed, and the top HN threads with their best comment. No LLM, no key."""
     if not all(q.strip() for q in queries):  # '' matches every model: the newest, whatever it is
         _die("a model name can't be empty", as_json=as_json, code="usage")
+    if refresh:
+        models_mod.refresh_catalogs(force=True)
     if len(queries) > 1:
         _models_compare(queries, years, as_json)
         return

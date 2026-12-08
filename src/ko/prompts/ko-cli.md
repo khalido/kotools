@@ -23,19 +23,16 @@ guessing flags. `ko doctor` tells you what's configured and what isn't.
 
 ## What's in the box
 
-**Web + reading** — `ko exa search "<idea>"` (semantic search; each hit's relevant passages, `--category 'research paper'` for scholarly), `ko fetch <url>` (any URL → markdown;
-handles arxiv, PDFs, YouTube, paywalls, dead links via Wayback), `ko doc <file>` (PDF/Office/
-image → text, local), `ko yt <url>` (YouTube transcript). Shortcuts: `ko <url>` and `ko <file>`.
+**Web + reading** — `ko exa search "<idea>"` (alias `ko websearch`; semantic search, `--category 'research paper'` for scholarly, `--category pdf` for reports), `ko fetch <url>` (any URL → markdown; handles GitHub blob/README/releases, arxiv, PDFs, YouTube, paywalls, dead links via Wayback), `ko llms <site|pkg|owner/repo|.>` (discover/fetch `/llms.txt` docs indexes or scan a repo's deps), `ko doc <file>` (PDF/Office/image → text, local), `ko yt <url>` (YouTube transcript; `-s` write-up). Shortcuts: `ko <url>` and `ko <file>`.
 
 **Writing out** — `ko pdf <file.md>` (alias `ko md-to-pdf`): markdown → print-ready A4 PDF,
 prints the path it wrote. Default style is a plain note with a page footer; `--style report`
 adds a letterhead, Contents and numbered sections. The inverse of `ko doc`.
 `docs/pdf-sample.md` in the ko repo shows every element it renders.
 
-**Research** — `ko papers search|get|cites|refs|similar` (cross-publisher via OpenAlex; takes
-DOIs, arxiv ids, or W-ids), `ko arxiv search|fetch`, `ko hf top|search|get` (HF Daily Papers).
+**Research** — `ko papers search|get|cites|refs|bib|similar` (cross-publisher via OpenAlex; `--since`, `--sort`, `--oa`, `--type`, `--long`; takes DOIs, arxiv ids, or W-ids), `ko arxiv search|info|fetch` (`--cat`, `--since`, `--sections`, `--tree`; bare `ko arxiv <id>`), `ko hf top|search|info|get|models` (HF Daily Papers + open-weight models), `ko pkg <name|owner/repo>...` (npm/PyPI/GitHub versions, advisories, peer deps, release notes, lockfile check).
 
-**News + social** — `ko hn top|search|item` (Hacker News), `ko x search|list|user` (X — **costs
+**News + social** — `ko hn top|search|item` (Hacker News; `--days`, `--show`, `--ask`, `--comments`, `--depth`), `ko x search|list|user` (X — **costs
 real money per read**, mind `--n`).
 
 **Odds** — `ko polymarket` / `ko odds` (Polymarket, free): bare = trading now, `ko polymarket
@@ -49,8 +46,7 @@ Docs), `ko drive` (mirror/push folders), `ko contacts` (search/list contacts, `-
 **Tasks** — `ko tt` / `ko todo` (TickTick: `lists`, `items <list>`, `search`, `add`, `done`).
 Task notes are markdown and render in the app.
 
-**LLM + agents** — `ko llm "<prompt>"` (one-shot, stdin-aware, no tools), `ko ai "<prompt>"`
-(the one agent: all toolsets + memory, loads research/code/watch how-tos on demand), `ko models`.
+**LLM + agents** — `ko llm "<prompt>"` (one-shot, `-f` files/URLs, `--schema`, stdin-aware, no tools), `ko decide "<q>"` (typed judgments with probabilities via Jev; `--each` for batches), `ko sum <url|file>` (fetch + summarize), `ko ai "<prompt>"` (the one agent: all toolsets + memory, loads research/code/watch how-tos on demand), `ko models [<name>...]` (hosted catalog, live host speeds, HN threads).
 
 **Misc** — `ko publish` (folder → Cloudflare), `ko mcp` (inspect/call MCP servers), `ko tv`,
 `ko brief`, `ko billing`, `ko usage` (coding-agent limits + pace), `ko logs`, `ko prompt`, `ko refs`, `ko doctor`.

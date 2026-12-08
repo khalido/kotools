@@ -12,20 +12,21 @@ Hugging Face for ML signal. Everything else (Elicit, Undermind, Connected Papers
 on top of these; you have the primitives directly.
 
 ## The tools, and when to reach for each
-- **`ko papers search "<topic>"`** — cross-publisher **relevance** search (OpenAlex). Your seed-finder
-  and the backbone. Covers journals *and* arXiv preprints. TSV: `year cites oa_status title doi journal`.
-- **`ko papers cites <id>` / `refs <id>`** — the **snowball engine**. `cites` = who built on it (forward),
-  `refs` = what it builds on (backward). Both most-cited first. Takes a DOI, arxiv id, or OpenAlex W-id.
-- **`ko papers get <id>`** — one paper: full text via its open-access copy if any, else a metadata card
-  (authors, journal, S2 tldr, abstract). `--info` for card-only.
+- **`ko papers search "<topic>"`** — cross-publisher search (OpenAlex: journals, preprints, reviews). Your seed-finder
+  and the backbone. Supports `--since YEAR`, `--until YEAR`, `--sort relevance|cited|recent`, `--oa`, `--type article|preprint|review`,
+  and `--long` (cards with authors + abstract excerpts). Default TSV: `year cites oa_status title doi journal`.
+- **`ko papers cites <id>` / `refs <id>`** — the **snowball engine**. `cites` = who built on it (forward; use `--since 2024 --sort recent`
+  to avoid old mega-surveys), `refs` = what it builds on (backward). Takes a DOI, arxiv id, or OpenAlex W-id.
+- **`ko papers get <id>` / `bib <id>`** — `get` pulls full text via open-access copy if any, else a metadata card
+  (authors, journal, S2 tldr, abstract; `--info` for card-only). `bib` prints BibTeX.
 - **`ko papers similar <id>`** — S2 recommendations (needs a free `S2_API_KEY`; skip if unset).
-- **`ko arxiv search "<topic>"`** — arXiv-native relevance search. `--recent` sorts newest-first for
-  *browsing* an area (pair with a category, e.g. `ko arxiv search "cat:cs.LG" --recent`). A bit slow (~2-5s).
-- **`ko arxiv fetch <id>`** — an arXiv paper → clean markdown (from LaTeX; better than any PDF parse).
-- **`ko hf top` / `ko hf search "<topic>"`** — Hugging Face Daily Papers: the de-facto ML front page,
-  community-upvoted, tagged by lab, with links to **code / models / datasets**. `top` = today's trending.
-- **`ko exa search "<topic>"`** — web/blog/X context, author threads, lab pages (`--domains .edu`).
-- **`ko fetch <url>`** — any URL (or DOI: `ko fetch https://doi.org/…`) → markdown; PDFs auto-parsed.
+- **`ko arxiv search "<topic>"` / `info <id>` / `fetch <id>`** — arXiv-native search with `--cat` (repeatable),
+  server-side `--since` (months), and `--recent` (newest-first, e.g. `ko arxiv search --cat cs.LG --recent`).
+  Bare `ko arxiv <id>` = `info`. `fetch` runs in-process HTML→ar5iv (supports `--sections`, `--tree`), falling back to HF `.md` and PDF.
+- **`ko hf top` / `ko hf search "<topic>"` / `ko hf models`** — Hugging Face Daily Papers (`--date`/`--week`/`--month`),
+  community-upvoted with GitHub stars and linked models/datasets/spaces, plus open-weight model search.
+- **`ko exa search "<topic>"`** — web/blog/agency reports (`--category pdf` for WHO/World Bank/EPA reports, `--category 'research paper'`, `--domains .edu`).
+- **`ko fetch <url>`** — any URL (or DOI: `ko fetch https://doi.org/…`, GitHub README/blob/releases) → markdown; PDFs auto-parsed.
 
 ## The workflow (a spiral, not a waterfall)
 1. **Orient with surveys first.** `ko papers search "<topic> survey"` or `"<topic> review"`. Read 2–3

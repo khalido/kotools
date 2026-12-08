@@ -15,8 +15,9 @@ the renames that bite when copying from older docs.
   `ai@^6`, `@ai-sdk/svelte@^4`. Direct provider (no gateway): also install `@ai-sdk/google`, etc.
 - **AI Gateway** (`createGateway({ apiKey: env.AI_GATEWAY_API_KEY })` from `ai`) — one key, all
   providers. Model ID in `CHAT_MODEL` env var (never hardcoded); fallback chain: DB admin override
-  → env → hard-default string. Browse tool-capable models at `https://ai-gateway.vercel.sh/v1/models`.
-  Slug format: `google/gemini-3.5-flash`, `anthropic/claude-sonnet-4-5`.
+  → env → hard-default string. Check current models/speeds via `ko models` / `ko models <name>`
+  (or `https://ai-gateway.vercel.sh/v1/models`). Slug format: `provider/model-id` (e.g. `google/gemini-4-argon`,
+  `openai/gpt-6.1-terra`, `deepseek/deepseek-v4.1-flash-1017`). Check current AI SDK docs via `ko llms ai-sdk.dev`.
 
 ## Agent factory — per-request, not a singleton
 
