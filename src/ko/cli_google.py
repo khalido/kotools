@@ -155,8 +155,8 @@ gmail_draft_app = _GoogleTyper(
     help=(
         "Compose Gmail drafts: new / reply / list / show / update / delete / send. Drafts are the default workflow; "
         "`draft send` is opt-in (`\\[gmail] allow_send = true` / KO_GMAIL_SEND=1). "
-        "Write bodies in Markdown via `--md <file>`: headings, **bold**/*italic*, bulleted + "
-        "numbered lists, [links](url), GFM tables, ~~strikethrough~~, `code` all render as "
+        "Write bodies in Markdown via `--md <file|->`: headings, **bold**/*italic*, bulleted + "
+        "numbered lists, \\[links](url), GFM tables, ~~strikethrough~~, `code` all render as "
         "formatted mail (no underline — Markdown has none). Plain `--body` stays plain text."
     ),
     no_args_is_help=True,
@@ -223,6 +223,9 @@ app.add_typer(
 
 _ACCOUNT_OPT = typer.Option(
     None, "--account", "-a", help="Google account tag (default: `ko google use`; `ko google accounts` lists them)"
+)
+_ACCOUNT_LONG_OPT = typer.Option(
+    None, "--account", help="Google account tag (default: `ko google use`; `-a` here is `--attach`)"
 )
 _NAME_ARG = typer.Argument(None, help="account tag (default: the active account)")
 
@@ -1123,14 +1126,19 @@ def _fmt_events(events, window_start: str | None = None) -> None:
             when = "all day"
         else:
             dt = datetime.fromisoformat(ev.start).astimezone(zone)
-            day, when = dt.date().isoformat(), dt.strftime("%H:%M")
+            day = dt.date().isoformat()
+            if ev.end:
+                end_dt = datetime.fromisoformat(ev.end).astimezone(zone)
+                when = f"{dt:%H:%M}–{end_dt:%H:%M}"
+            else:
+                when = dt.strftime("%H:%M")
         if day != last_day:
             header = datetime.strptime(day, "%Y-%m-%d").strftime("%a %d %b")
             typer.echo(f"\n{header}")
             last_day = day
         loc = f"  @ {ev.location.replace(chr(10), ', ').replace(chr(13), '')}" if ev.location else ""
         where = f"{ev.account} · {ev.calendar_name}" if multi else ev.calendar_name
-        typer.echo(f"  {when:>7}  {ev.summary}  [{where}]{loc}")
+        typer.echo(f"  {when:>11}  {ev.summary}  [{where}]{loc}")
 
 
 def _cal_accounts() -> list[str]:
@@ -1209,6 +1217,7 @@ def cal_day(
     calendar: list[str] = typer.Option(
         None, "--calendar", "-c", help="limit to these calendar(s) by name or id; repeatable"
     ),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(
         False, "--json", help="emit JSON (timed start/end in the configured tz w/ offset; all-day = bare dates + all_day)"
     ),
@@ -1216,6 +1225,7 @@ def cal_day(
     """All events for a single day."""
     from datetime import datetime, timedelta
 
+    _set_account(account)
     try:
         _, val = gcal_mod.parse_when(date_str)
     except ValueError as e:
@@ -1236,15 +1246,17 @@ def cal_day(
 def cal_add(
     title: str = typer.Argument(..., help="event title"),
     when: str = typer.Argument(
-        ..., help="'YYYY-MM-DDTHH:MM' (timed) or 'YYYY-MM-DD'/'today'/'tomorrow' (all-day)"
+        ..., help="'YYYY-MM-DDTHH:MM' / 'YYYY-MM-DD HH:MM' (timed) or 'YYYY-MM-DD'/'today'/'tomorrow' (all-day)"
     ),
     end: str = typer.Option(None, "--end", help="end time/date (timed default: +--minutes)"),
     minutes: int = typer.Option(60, "--minutes", "-m", help="duration for a timed event with no --end"),
     cal: str = typer.Option(None, "--cal", help="calendar name or id (default: the `ko cal use` target)"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit the created event as JSON"),
 ) -> None:
     """Create an event in the `ko cal use` calendar (`-a`/`--cal` override). Timed if WHEN has a
-    time (T), else all-day. Prints the event id."""
+    time, else all-day. Prints the event id."""
+    _set_account(account)
     try:
         acct, cal_id = gcal_mod.add_target(os.environ.get("KO_GOOGLE_ACCOUNT"))
         if cal:
@@ -1279,11 +1291,13 @@ def cal_find(
     calendar: list[str] = typer.Option(
         None, "--calendar", "-c", help="limit to these calendar(s) by name or id; repeatable"
     ),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(
         False, "--json", help="emit JSON (timed start/end in the configured tz w/ offset; all-day = bare dates + all_day)"
     ),
 ) -> None:
     """Find events whose title matches TEXT. Forward by default; `--past` for 'when was my last X'."""
+    _set_account(account)
     events = _merged_events(
         lambda a, ids: gcal_mod.search_events(text, days=days, past=past, calendar_ids=ids, account=a),
         calendar,
@@ -1295,9 +1309,14 @@ def cal_find(
 
 
 @cal_app.command("cals")
-def cal_cals(as_json: bool = typer.Option(False, "--json", help="emit JSON")) -> None:
+def cal_cals(
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="emit JSON"),
+) -> None:
     """List calendars across accounts (TSV: account, id, name, role, primary)."""
     from googleapiclient.errors import HttpError
+
+    _set_account(account)
 
     rows = []
     for acct in _cal_accounts():
@@ -1352,25 +1371,45 @@ def _emit_threads(threads, as_json: bool) -> None:
             typer.echo(f"    {t.snippet[:160].rstrip()}")
 
 
-def _resolve_body(body: str | None, body_file: Path | None, md: Path | None) -> tuple[str, str | None]:
-    """Exactly one of --body / --body-file / --md -> (plain_text, html_or_None). `--md` renders
-    HTML for a multipart/alternative message; the others stay plain text/plain."""
+def _resolve_body(
+    body: str | None,
+    body_file: Path | None,
+    md: Path | None,
+    *,
+    required: bool = True,
+) -> tuple[str | None, str | None]:
+    """Exactly one of --body / --body-file / --md (or none when `required=False`) -> (plain_text, html_or_None).
+    `--body-file -` and `--md -` read from stdin. `--md` renders HTML for multipart/alternative."""
     given = [x for x in (body, body_file, md) if x is not None]
+    if not given and not required:
+        return None, None
     if len(given) != 1:
         _die("pass exactly one of --body / --body-file / --md", code="usage")
     if body is not None:
         return body, None
     src = body_file if body_file is not None else md
-    try:
-        text = src.read_text()
-    except OSError as e:
-        _die(f"can't read {src}: {e}")
+    assert src is not None
+    if str(src) == "-":
+        text = sys.stdin.read()
+        base_dir = Path.cwd()
+    else:
+        try:
+            text = src.read_text()
+        except OSError as e:
+            _die(f"can't read {src}: {e}")
+        base_dir = src.parent
     if md is not None:
-        html_body = gmail_mod.md_to_html(text, base_dir=md.parent)
+        html_body = gmail_mod.md_to_html(text, base_dir=base_dir)
         if bare := gmail_mod.images_without_alt(html_body):
             typer.echo(f"[note] no alt text on {', '.join(bare)}: write ![what it shows](file)", err=True)
         return text, html_body
     return text, None
+
+
+def _gmail_use(account: str | None) -> None:
+    """Apply optional subcommand `--account` and print the active Gmail account banner to stderr."""
+    _set_account(account)
+    typer.echo(f"# gmail: {account_banner()}", err=True)
 
 
 # --- gmail commands ---
@@ -1389,10 +1428,10 @@ def _gmail_main(
     `--json` adds `labels` (union of Gmail labelIds) and `list_unsubscribe` (empty on human
     mail) per thread — newsletter-vs-human triage data."""
     _set_account(account)
-    typer.echo(f"# gmail: {account_banner()}", err=True)
     if ctx.invoked_subcommand is not None:
         _reject_group_flags(ctx, n="-n", unread="--unread", as_json="--json")
         return
+    typer.echo(f"# gmail: {account_banner()}", err=True)
     threads = gmail_mod.recent_threads(n=n, unread=unread)
     _emit_threads(threads, as_json)
 
@@ -1402,9 +1441,11 @@ def gmail_search(
     query: list[str] = typer.Argument(..., help="Gmail query, e.g. from:alice newer_than:7d"),
     n: int = typer.Option(10, "-n", "--n", "--max", help="how many (default 10)"),
     unread: bool = typer.Option(False, "--unread", help="only unread"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
     """Threads matching Gmail's own query syntax (passed verbatim): `ko gmail search is:unread newer_than:2d`."""
+    _gmail_use(account)
     q = " ".join(query) + (" is:unread" if unread else "")
     threads = gmail_mod.search_threads(q, n=n)
     _emit_threads(threads, as_json)
@@ -1415,10 +1456,15 @@ def gmail_from(
     who: str = typer.Argument(..., help="sender name or email"),
     n: int = typer.Option(10, "-n", "--n", "--max", help="how many (default 10)"),
     unread: bool = typer.Option(False, "--unread", help="only unread"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
     """Recent threads with mail from a person (shortcut for `search from:<who>`)."""
-    q = f"from:{who}" + (" is:unread" if unread else "")
+    _gmail_use(account)
+    sender = who.strip()
+    if " " in sender and not (sender.startswith('"') and sender.endswith('"')):
+        sender = f'"{sender}"'
+    q = f"from:{sender}" + (" is:unread" if unread else "")
     threads = gmail_mod.search_threads(q, n=n)
     _emit_threads(threads, as_json)
 
@@ -1429,21 +1475,29 @@ def gmail_view(
     full: bool = typer.Option(
         False, "--full", help="print the whole body (default: first ~1500 chars)"
     ),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON (headers + whole body + account)"),
 ) -> None:
-    """Read one message: headers + plain-text body."""
+    """Read one message: headers, attachments, and readable body."""
+    _gmail_use(account)
     meta, body = gmail_mod.get_message(msg_id)
     if as_json:
         typer.echo(json.dumps(_message_json(meta, body), default=str))
         return
+    shown = gmail_mod.readable_body(body)
     typer.echo(f"From:    {meta.from_}")
+    if meta.to:
+        typer.echo(f"To:      {meta.to}")
     typer.echo(f"Date:    {meta.date}")
     if meta.cc:
         typer.echo(f"Cc:      {meta.cc}")
-    typer.echo(f"Subject: {meta.subject}\n")
-    typer.echo(body if full else body[:1500])
-    if not full and len(body) > 1500:
-        typer.echo(f"\n… {len(body) - 1500} more chars — pass --full", err=True)
+    typer.echo(f"Subject: {meta.subject}")
+    if meta.attachments:
+        typer.echo(f"Attachments: {', '.join(meta.attachments)} ({len(meta.attachments)})")
+    typer.echo("")
+    typer.echo(shown if full else shown[:1500])
+    if not full and len(shown) > 1500:
+        typer.echo(f"\n… {len(shown) - 1500} more chars — pass --full", err=True)
 
 
 @gmail_app.command("thread")
@@ -1452,9 +1506,11 @@ def gmail_thread(
     full: bool = typer.Option(
         False, "--full", help="print each whole body (default: first ~800 chars per message)"
     ),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit a JSON array of messages (whole bodies)"),
 ) -> None:
     """Read a whole conversation, oldest first; each message shows its id (for `view`, `attach`, `draft reply --msg`)."""
+    _gmail_use(account)
     msgs = gmail_mod.get_thread(thread_id)
     if as_json:
         typer.echo(json.dumps([_message_json(m, b) for m, b in msgs], default=str))
@@ -1466,15 +1522,21 @@ def gmail_thread(
     for i, (meta, body) in enumerate(msgs):
         if i:
             typer.echo("\n" + "─" * 40 + "\n")
+        shown = gmail_mod.readable_body(body)
         typer.echo(f"Id:      {meta.id}")
         typer.echo(f"From:    {meta.from_}")
+        if meta.to:
+            typer.echo(f"To:      {meta.to}")
         typer.echo(f"Date:    {meta.date}")
         if meta.cc:
             typer.echo(f"Cc:      {meta.cc}")
-        typer.echo(f"Subject: {meta.subject}\n")
-        typer.echo(body if full else body[:cap])
-        if not full and len(body) > cap:
-            typer.echo(f"\n… {len(body) - cap} more chars — pass --full", err=True)
+        typer.echo(f"Subject: {meta.subject}")
+        if meta.attachments:
+            typer.echo(f"Attachments: {', '.join(meta.attachments)} ({len(meta.attachments)})")
+        typer.echo("")
+        typer.echo(shown if full else shown[:cap])
+        if not full and len(shown) > cap:
+            typer.echo(f"\n… {len(shown) - cap} more chars — pass --full", err=True)
 
 
 @gmail_app.command("attach")
@@ -1484,6 +1546,7 @@ def gmail_attach(
         None, help="which attachment to download (1-based; omit in download mode = all)"
     ),
     out: Path = typer.Option(None, "-o", "--out", help="output dir for downloads (default: cwd)"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit the attachment list as JSON"),
 ) -> None:
     """List a message's attachments, or download them.
@@ -1492,6 +1555,7 @@ def gmail_attach(
     array agents parse). Pass N or -o DIR to download: the Nth attachment, or all if N is
     omitted, to DIR (default cwd). Never overwrites — appends -1, -2, …; prints saved paths.
     Downloads compose with `ko doc <file>` (PDF/Office/image → text)."""
+    _gmail_use(account)
     download = n is not None or out is not None
     if download:
         paths = gmail_mod.download_attachments(msg_id, index=n, out_dir=out)
@@ -1514,18 +1578,21 @@ def gmail_draft_new(
     to: str = typer.Option(..., "--to", help="recipient(s), comma-separated"),
     subject: str = typer.Option(..., "--subject", "-s", help="subject line"),
     body: str = typer.Option(None, "--body", help="body text (plain text/plain)"),
-    body_file: Path = typer.Option(None, "--body-file", help="read the plain-text body from a file"),
+    body_file: Path = typer.Option(None, "--body-file", help="read plain-text body from a file (or `-` for stdin)"),
     md: Path = typer.Option(
-        None, "--md", help="Markdown file → formatted mail (headings, lists, links, GFM tables, local images inline as ![alt](file))"
+        None, "--md", help="Markdown file (or `-` for stdin) → formatted mail (headings, lists, \\[links](url), GFM tables, inline !\\[alt](file))"
     ),
     cc: str = typer.Option(None, "--cc", help="cc recipient(s), comma-separated"),
     attach: list[Path] = typer.Option(
         None, "--attach", "-a", exists=True, dir_okay=False,
         help="attach a file (repeatable); keep the total under ~10 MB",
     ),
+    account: str = _ACCOUNT_LONG_OPT,
 ) -> None:
     """Create a new draft. Prints the draft id (stable across updates). Nothing is sent."""
+    _gmail_use(account)
     text, html_body = _resolve_body(body, body_file, md)
+    assert text is not None
     draft_id = gmail_mod.create_draft(
         to, subject, text, cc=cc or "", html_body=html_body, attachments=attach or None
     )
@@ -1540,8 +1607,8 @@ def gmail_draft_reply(
         None, "--msg", help="answer this message in the thread (default: the latest)"
     ),
     body: str = typer.Option(None, "--body", help="reply text (plain text/plain)"),
-    body_file: Path = typer.Option(None, "--body-file", help="read the plain-text reply from a file"),
-    md: Path = typer.Option(None, "--md", help="Markdown reply → formatted mail (headings, lists, links, GFM tables, local images inline as ![alt](file))"),
+    body_file: Path = typer.Option(None, "--body-file", help="read plain-text reply from a file (or `-` for stdin)"),
+    md: Path = typer.Option(None, "--md", help="Markdown file (or `-` for stdin) → formatted mail (headings, lists, \\[links](url), GFM tables, inline !\\[alt](file))"),
     all_: bool = typer.Option(False, "--all", help="reply-all (cc the original To+Cc, minus you)"),
     cc: str = typer.Option(
         None, "--cc", help="extra cc recipient(s), comma-separated — added on top of --all's list"
@@ -1553,10 +1620,13 @@ def gmail_draft_reply(
     subject: str = typer.Option(
         None, "--subject", "-s", help="override the 'Re: …' subject (a different subject drops threading)"
     ),
+    account: str = _ACCOUNT_LONG_OPT,
 ) -> None:
     """Draft a reply in a thread, to its latest message (`--msg` picks another); replying to your
     own message goes to its recipients. Prints the draft id. Nothing is sent."""
+    _gmail_use(account)
     text, html_body = _resolve_body(body, body_file, md)
+    assert text is not None
     draft_id, r = gmail_mod.create_reply_draft(
         thread,
         text,
@@ -1574,9 +1644,11 @@ def gmail_draft_reply(
 @gmail_draft_app.command("list")
 def gmail_draft_list(
     n: int = typer.Option(10, "-n", "--n", "--max", help="how many (default 10)"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON"),
 ) -> None:
     """List drafts (TSV: draft id, to, subject, cc)."""
+    _gmail_use(account)
     drafts = gmail_mod.list_drafts(n=n)
     if not drafts:
         _no_results("no drafts", as_json)
@@ -1590,10 +1662,12 @@ def gmail_draft_list(
 @gmail_draft_app.command("show")
 def gmail_draft_show(
     draft_id: str = typer.Argument(..., help="draft id (from `ko gmail draft list`)"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON (headers, body, attachment names)"),
 ) -> None:
     """Show a draft: headers, then the body as Markdown (inline images in place as
-    `![alt](inline:N)`). Attached files are listed apart, so you can confirm an `--attach` stuck."""
+    `!\\[alt](inline:N)`). Attached files are listed apart, so you can confirm an `--attach` stuck."""
+    _gmail_use(account)
     d = gmail_mod.get_draft(draft_id)
     meta = d.meta
     if d.gmail_only_images:
@@ -1626,9 +1700,9 @@ def gmail_draft_show(
 @gmail_draft_app.command("update")
 def gmail_draft_update(
     draft_id: str = typer.Argument(..., help="draft id to update"),
-    body: str = typer.Option(None, "--body", help="new body text (plain text/plain)"),
-    body_file: Path = typer.Option(None, "--body-file", help="read the new plain-text body from a file"),
-    md: Path = typer.Option(None, "--md", help="new Markdown body → formatted mail (headings, lists, links, GFM tables, local images inline as ![alt](file))"),
+    body: str = typer.Option(None, "--body", help="new body text (plain text/plain); omit to keep existing body"),
+    body_file: Path = typer.Option(None, "--body-file", help="read new plain-text body from a file (or `-` for stdin)"),
+    md: Path = typer.Option(None, "--md", help="new Markdown body (or `-` for stdin) → formatted mail (headings, lists, \\[links](url), GFM tables, inline !\\[alt](file))"),
     subject: str = typer.Option(None, "--subject", "-s", help="new subject (else keep the existing)"),
     to: str = typer.Option(None, "--to", help="new To recipient(s) (else keep the existing)"),
     cc: str = typer.Option(
@@ -1639,10 +1713,14 @@ def gmail_draft_update(
     ),
     drop: bool = typer.Option(False, "--drop-attachments", help="remove the draft's existing attachments"),
     force: bool = typer.Option(False, "--force", hidden=True),  # old name for --drop-attachments
+    account: str = _ACCOUNT_LONG_OPT,
 ) -> None:
-    """Replace a draft's body; to/cc/subject/threading and attachments stay unless you change them.
+    """Update a draft's body, headers, or attachments; anything omitted stays unchanged.
     Draft id is unchanged."""
-    text, html_body = _resolve_body(body, body_file, md)
+    _gmail_use(account)
+    text, html_body = _resolve_body(body, body_file, md, required=False)
+    if text is None and all(x is None for x in (subject, to, cc)) and not attach and not (drop or force):
+        _die("nothing to update — pass --body/--md, --to/--cc/--subject, --attach, or --drop-attachments", code="usage")
     u = gmail_mod.update_draft(
         draft_id,
         text,
@@ -1665,8 +1743,10 @@ def gmail_draft_update(
 def gmail_draft_delete(
     draft_id: str = typer.Argument(..., help="draft id (from `ko gmail draft list`)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required when not a TTY)"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Delete a draft for good (it skips Trash). Shows to/subject/attachments and confirms first."""
+    _gmail_use(account)
     info = gmail_mod.draft_summary(draft_id)
     if not yes:
         prompt = (
@@ -1686,11 +1766,13 @@ def gmail_draft_delete(
 def gmail_draft_send(
     draft_id: str = typer.Argument(..., help="draft id to send"),
     yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required when not a TTY)"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Send a draft. OPT-IN: refuses unless `\\[gmail] allow_send = true` in config.toml or
     KO_GMAIL_SEND=1 — drafting is the default; a human sends from Gmail. Confirms first (shows
     to/subject/attachment count). Also refuses if the body says 'attached' but nothing is attached
     (--yes overrides). No scheduled-send API — create the draft, schedule it in Gmail's UI."""
+    _gmail_use(account)
     if not gmail_mod.send_allowed():
         _die(
             "sending is disabled — drafts are the default workflow. Enable with "
@@ -1901,7 +1983,12 @@ def contacts_search(
         people = contacts_mod.search(q, n=n, include_other=other)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    _emit_contacts(people, as_json, f"no contacts matching {q!r}")
+    miss = (
+        f"no contacts matching {q!r}"
+        if other
+        else f"no saved contacts matching {q!r} — try `--other` for emailed-but-unsaved"
+    )
+    _emit_contacts(people, as_json, miss)
 
 
 @contacts_app.command("ls")

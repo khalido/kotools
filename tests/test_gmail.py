@@ -924,3 +924,231 @@ def test_md_draft_notes_images_without_alt(tmp_path):
     app.command()(lambda: cli_google._resolve_body(None, None, md))
     r = CliRunner().invoke(app, [])
     assert "no alt text on a.png, b.png" in r.stderr
+
+
+def test_readable_body_converts_html_and_leaves_plain_text():
+    plain = "Hello there,\n\nSee https://example.com"
+    assert gmail.readable_body(plain) == plain
+    html_only = '<html><body><h2>Update</h2><p>Hi <b>team</b>, see <a href="https://x.com">link</a>.</p></body></html>'
+    md = gmail.readable_body(html_only)
+    assert "## Update" in md and "**team**" in md and "[link](https://x.com)" in md
+
+
+def test_cli_gmail_view_and_thread_show_to_attachments_and_rendered_html(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko import cli_google, google_auth
+    from ko.cli import app
+
+    monkeypatch.setattr(
+        google_auth,
+        "account_status",
+        lambda name, lookup=False: google_auth.AccountStatus(name, "oauth", "me@example.com", [], None),
+    )
+    meta = gmail.GmailMessage(
+        id="m1", thread_id="t1", date="Mon", from_="Alice <a@x.com>", to="Bob <b@x.com>",
+        subject="Invoice", snippet="", unread=False, attachments=["inv.pdf", "notes.docx"],
+    )
+    html_body = "<p>Hi <b>Bob</b>, invoice attached.</p>"
+    monkeypatch.setattr(cli_google.gmail_mod, "get_message", lambda mid: (meta, html_body))
+    monkeypatch.setattr(cli_google.gmail_mod, "get_thread", lambda tid: [(meta, html_body)])
+
+    runner = CliRunner()
+    rv = runner.invoke(app, ["gmail", "view", "m1"])
+    assert rv.exit_code == 0, rv.output
+    assert "To:      Bob <b@x.com>" in rv.stdout
+    assert "Attachments: inv.pdf, notes.docx (2)" in rv.stdout
+    assert "**Bob**" in rv.stdout and "<p>" not in rv.stdout
+
+    rt = runner.invoke(app, ["gmail", "thread", "t1"])
+    assert rt.exit_code == 0, rt.output
+    assert "To:      Bob <b@x.com>" in rt.stdout
+    assert "Attachments: inv.pdf, notes.docx (2)" in rt.stdout
+    assert "**Bob**" in rt.stdout and "<p>" not in rt.stdout
+
+
+def test_cli_gmail_from_quotes_multiword_sender_and_trailing_account(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko import cli_google, google_auth
+    from ko.cli import app
+
+    monkeypatch.setattr(
+        google_auth,
+        "account_status",
+        lambda name, lookup=False: google_auth.AccountStatus(name, "oauth", f"{name}@example.com", [], None),
+    )
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_search(q, n=20):
+        import os
+
+        seen.append((q, os.environ.get("KO_GOOGLE_ACCOUNT")))
+        return []
+
+    monkeypatch.setattr(cli_google.gmail_mod, "search_threads", fake_search)
+    monkeypatch.delenv("KO_GOOGLE_ACCOUNT", raising=False)
+    r = CliRunner().invoke(app, ["gmail", "from", "Sarah Chen", "-a", "sfl"])
+    assert r.exit_code == 0, r.output
+    assert seen == [('from:"Sarah Chen"', "sfl")]
+    assert "# gmail: sfl" in r.stderr
+
+
+def test_cli_gmail_help_does_not_leak_account_banner():
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    runner = CliRunner()
+    r1 = runner.invoke(app, ["gmail", "search", "--help"])
+    assert r1.exit_code == 0 and "# gmail:" not in r1.stderr
+    r2 = runner.invoke(app, ["gmail", "draft", "--help"])
+    assert r2.exit_code == 0 and "# gmail:" not in r2.stderr and "[links](url)" in r2.stdout
+
+
+def test_update_draft_header_only_preserves_body_html_and_inline_images(monkeypatch):
+    import base64
+    from email import message_from_bytes
+
+    html_body = '<p>Hi</p><img alt="logo" src="cid:img1@ko">'
+    existing = {
+        "id": "d1",
+        "message": {
+            "id": "m1",
+            "threadId": "t1",
+            "payload": {
+                "headers": [
+                    {"name": "To", "value": "old@x.com"},
+                    {"name": "Subject", "value": "Hello"},
+                ],
+                "parts": [
+                    {"mimeType": "text/plain", "body": {"data": _b64("Hi")}},
+                    {"mimeType": "text/html", "body": {"data": _b64(html_body)}},
+                    {
+                        "filename": "logo.png", "mimeType": "image/png",
+                        "headers": [{"name": "Content-ID", "value": "<img1@ko>"}],
+                        "body": {"attachmentId": "A_INLINE", "size": 8},
+                    },
+                    {
+                        "filename": "doc.pdf", "mimeType": "application/pdf",
+                        "body": {"attachmentId": "A_FILE", "size": 4},
+                    },
+                ],
+            },
+        },
+    }
+    sent_bodies: list[dict] = []
+
+    class _Svc:
+        def users(self):
+            return self
+
+        def drafts(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def attachments(self):
+            return self
+
+        def get(self, **kw):
+            if "messageId" in kw:
+                data = b"\x89PNGfake" if kw["id"] == "A_INLINE" else b"%PDF"
+                self._ret = {"data": base64.urlsafe_b64encode(data).decode()}
+            else:
+                self._ret = existing
+            return self
+
+        def update(self, userId, id, body):
+            sent_bodies.append(body)
+            self._ret = {"id": id}
+            return self
+
+        def execute(self, num_retries=0):
+            return self._ret
+
+    monkeypatch.setattr(gmail, "_compose_service", lambda: _Svc())
+    upd = gmail.update_draft("d1", to_override="new@x.com")
+    assert upd.kept == ["doc.pdf"] and upd.inline_dropped == 0
+    raw = sent_bodies[0]["message"]["raw"]
+    msg = message_from_bytes(base64.urlsafe_b64decode(raw))
+    assert msg["To"] == "new@x.com" and msg["Subject"] == "Hello"
+    assert [p.get_content_type() for p in msg.walk()] == [
+        "multipart/mixed", "multipart/alternative", "text/plain",
+        "multipart/related", "text/html", "image/png", "application/pdf",
+    ]
+    img = next(p for p in msg.walk() if p.get_content_type() == "image/png")
+    assert img["Content-ID"] == "<img1@ko>" and img["X-Attachment-Id"] == "img1@ko"
+
+
+def test_cli_draft_update_header_only_and_stdin_md(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko import cli_google, google_auth
+    from ko.cli import app
+
+    monkeypatch.setattr(
+        google_auth,
+        "account_status",
+        lambda name, lookup=False: google_auth.AccountStatus(name, "oauth", "me@example.com", [], None),
+    )
+    runner = CliRunner()
+
+    # No body and no header/attachment changes → exit 2
+    r_empty = runner.invoke(app, ["gmail", "draft", "update", "d1"])
+    assert r_empty.exit_code == 2 and "nothing to update" in r_empty.output
+
+    # Header-only update passes body=None
+    calls: list[dict] = []
+
+    def fake_update(did, body=None, **kw):
+        calls.append({"did": did, "body": body, **kw})
+        return gmail.DraftUpdate(did, [], [], [], 0)
+
+    monkeypatch.setattr(cli_google.gmail_mod, "update_draft", fake_update)
+    r_hdr = runner.invoke(app, ["gmail", "draft", "update", "d1", "--to", "new@x.com"])
+    assert r_hdr.exit_code == 0, r_hdr.output
+    assert calls[0]["body"] is None and calls[0]["to_override"] == "new@x.com"
+
+    # --md - reads Markdown from stdin and --account works trailing on draft new
+    created: list[dict] = []
+
+    def fake_create(to, subject, body, **kw):
+        import os
+
+        created.append({"to": to, "subject": subject, "body": body, "acct": os.environ.get("KO_GOOGLE_ACCOUNT"), **kw})
+        return "d_new"
+
+    monkeypatch.setattr(cli_google.gmail_mod, "create_draft", fake_create)
+    r_new = runner.invoke(
+        app,
+        ["gmail", "draft", "new", "--to", "a@x.com", "--subject", "Hi", "--md", "-", "--account", "sfl"],
+        input="**Hello** world\n",
+    )
+    assert r_new.exit_code == 0, r_new.output
+    assert r_new.stdout.strip() == "d_new"
+    assert created[0]["acct"] == "sfl" and "<strong>Hello</strong>" in created[0]["html_body"]
+
+
+def test_draft_404_names_account(monkeypatch):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    class _Svc:
+        def users(self):
+            return self
+
+        def drafts(self):
+            return self
+
+        def get(self, **kw):
+            return self
+
+        def execute(self, num_retries=0):
+            raise HttpError(httplib2.Response({"status": 404}), b'{"error": {"message": "Not Found"}}')
+
+    monkeypatch.setattr(gmail, "_compose_service", lambda: _Svc())
+    monkeypatch.setattr(gmail, "active_account", lambda: "kd")
+    with pytest.raises(gmail.GmailError, match="in account 'kd'.*wrong -a"):
+        gmail.get_draft("r-missing")

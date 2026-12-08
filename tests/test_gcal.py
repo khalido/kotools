@@ -335,3 +335,38 @@ def test_cli_cal_add_json_emits_the_event(monkeypatch, tmp_path):
     r = CliRunner().invoke(app, ["cal", "add", "Dentist", "2026-10-01", "--json"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["summary"] == "Dentist" and json.loads(r.stdout)["account"] == "kd"
+
+
+def test_fmt_events_shows_end_time_range(capsys):
+    from ko.cli_google import _fmt_events
+
+    ev = gcal.CalEvent(
+        id="e1", summary="Client sync", start="2026-07-09T10:00:00+10:00", end="2026-07-09T11:30:00+10:00",
+        all_day=False, calendar_id="c", calendar_name="Work",
+    )
+    _fmt_events([ev])
+    out = capsys.readouterr().out
+    assert "10:00–11:30" in out
+
+
+def test_parse_when_accepts_space_separated_datetime():
+    assert gcal.parse_when("2026-12-09 14:30") == gcal.parse_when("2026-12-09T14:30")
+
+
+def test_cli_cal_day_accepts_trailing_account(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko import cli_google
+    from ko.cli import app
+
+    seen: list[list[str]] = []
+
+    def fake_merged(fetch, accounts, calendars=None):
+        seen.append(list(accounts))
+        return [], []
+
+    monkeypatch.setattr(cli_google.gcal_mod, "merged", fake_merged)
+    monkeypatch.delenv("KO_GOOGLE_ACCOUNT", raising=False)
+    r = CliRunner().invoke(app, ["cal", "day", "2026-10-01", "-a", "sfl"])
+    assert r.exit_code == 0, r.output
+    assert seen == [["sfl"]]

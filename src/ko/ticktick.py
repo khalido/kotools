@@ -118,8 +118,8 @@ def parse_due(s: str) -> tuple[bool, str]:
         day = datetime.now(zone).date()
     elif s == "tomorrow":
         day = datetime.now(zone).date() + timedelta(days=1)
-    elif "T" in s:
-        dt = datetime.fromisoformat(s)
+    elif "T" in s or " " in s:
+        dt = datetime.fromisoformat(s.replace(" ", "T", 1))
         return False, (dt if dt.tzinfo else dt.replace(tzinfo=zone)).strftime(_TT_FMT)
     else:
         day = date.fromisoformat(s)

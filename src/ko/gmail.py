@@ -63,6 +63,7 @@ class GmailMessage:
     bcc: str = ""  # only ever present on drafts — Gmail strips it from received mail
     labels: list[str] = field(default_factory=list)  # Gmail labelIds (INBOX, UNREAD, CATEGORY_*, …)
     list_unsubscribe: str = ""  # the List-Unsubscribe header — set on newsletters, empty on human mail
+    attachments: list[str] = field(default_factory=list)  # non-inline attachment filenames (populated on format=full)
 
 
 class GmailError(GoogleError):
@@ -112,7 +113,8 @@ def _clean_snippet(text: str) -> str:
 
 def _message(m: dict) -> GmailMessage:
     """Build a GmailMessage from a messages.get response (metadata or full)."""
-    h = {x["name"].lower(): x["value"] for x in m.get("payload", {}).get("headers", [])}
+    payload = m.get("payload", {})
+    h = {x["name"].lower(): x["value"] for x in payload.get("headers", [])}
     return GmailMessage(
         id=m["id"],
         thread_id=m.get("threadId", ""),
@@ -126,6 +128,7 @@ def _message(m: dict) -> GmailMessage:
         unread="UNREAD" in m.get("labelIds", []),
         labels=m.get("labelIds", []),
         list_unsubscribe=h.get("list-unsubscribe", ""),
+        attachments=[a["filename"] for a in _attachment_parts(payload) if not a["inline"]],
     )
 
 
@@ -246,6 +249,17 @@ def _message_body(m: dict) -> str:
     return _find_mime(payload, "text/plain") or _find_mime(payload, "text/html")
 
 
+def readable_body(body: str) -> str:
+    """Plain text as-is; convert HTML-only email bodies to readable Markdown."""
+    head = body.lstrip()[:200].lower()
+    if head.startswith(("<!doctype", "<html", "<div", "<p", "<table", "<body", "<meta", "<style", "<span", "<center")):
+        try:
+            return html_to_md(body)
+        except GmailError:
+            return body
+    return body
+
+
 def get_message(msg_id: str) -> tuple[GmailMessage, str]:
     """A single message: (metadata, plain-text body). Falls back to text/html if no plain part."""
     svc = service("gmail")
@@ -319,6 +333,7 @@ def _attachment_parts(payload: dict) -> list[dict]:
                 "mime": part.get("mimeType", ""),
                 "size": body.get("size", 0) or 0,
                 "id": body["attachmentId"],
+                "cid": cid,
                 "inline": bool(cid) and f"cid:{cid}" in html,
             })
         for p in part.get("parts", []):
@@ -582,6 +597,7 @@ def _build_raw(
     references: str = "",
     attachments: list[Path] | None = None,
     kept: list[tuple[str, str, bytes]] | None = None,
+    kept_inline: list[tuple[str, str, str, bytes]] | None = None,
 ) -> str:
     """A base64url raw MIME message for drafts.create/update.
 
@@ -628,6 +644,13 @@ def _build_raw(
             html_part.add_related(
                 data, maintype=maintype, subtype=subtype, cid=f"<{cid}>", disposition="inline", filename=path.name,
                 params={"name": path.name},
+            )
+            html_part.get_payload()[-1]["X-Attachment-Id"] = cid
+        for cid, name, ctype, data in kept_inline or []:
+            maintype, _, subtype = (ctype or "application/octet-stream").partition("/")
+            html_part.add_related(
+                data, maintype=maintype, subtype=subtype, cid=f"<{cid}>", disposition="inline", filename=name,
+                params={"name": name},
             )
             html_part.get_payload()[-1]["X-Attachment-Id"] = cid
     for name, ctype, data in kept or []:
@@ -831,7 +854,7 @@ def get_draft(draft_id: str) -> Draft:
     try:
         d = svc.users().drafts().get(userId="me", id=draft_id, format="full").execute(num_retries=3)
     except HttpError as e:
-        _handle(e, draft_id)
+        _handle(e, draft_id, lookup=True)
     m = d.get("message", {})
     payload = m.get("payload", {})
     parts = _attachment_parts(payload)
@@ -867,7 +890,7 @@ def draft_summary(draft_id: str) -> dict:
     try:
         d = svc.users().drafts().get(userId="me", id=draft_id, format="full").execute(num_retries=3)
     except HttpError as e:
-        _handle(e, draft_id)
+        _handle(e, draft_id, lookup=True)
     m = d.get("message", {})
     h = _headers(m)
     return {
@@ -907,7 +930,7 @@ class DraftUpdate:
 
 def update_draft(
     draft_id: str,
-    body: str,
+    body: str | None = None,
     *,
     html_body: str | None = None,
     subject_override: str | None = None,
@@ -916,34 +939,52 @@ def update_draft(
     attachments: list[Path] | None = None,
     drop_attachments: bool = False,
 ) -> DraftUpdate:
-    """Replace a draft's body (and optionally subject/to/cc — the repair case: fix a recipient
-    list without retyping the rest). Re-fetches the draft first and preserves
-    to/cc/bcc/subject/threading for anything not overridden. Draft id is stable.
+    """Update a draft's body and/or headers/attachments. Re-fetches the draft first and preserves
+    to/cc/bcc/subject/threading (and the existing body + inline images when `body is None`).
+    Draft id is stable.
 
     The API replaces the WHOLE MIME message, so the draft's attachments (e.g. added in Gmail's
     UI) are downloaded and re-attached, then `attachments` added; `drop_attachments` removes the
-    old ones instead. Images the old html body showed inline (`cid:`) can't point into a new
-    body, so they're dropped (counted in `inline_dropped`): the Markdown's local images embed afresh."""
+    old ones instead. When replacing the body, old inline `cid:` images can't point into a new
+    body and are dropped (counted in `inline_dropped`)."""
     svc = _compose_service()
     try:
         existing = svc.users().drafts().get(userId="me", id=draft_id, format="full").execute(num_retries=3)
     except HttpError as e:
-        _handle(e, draft_id)
+        _handle(e, draft_id, lookup=True)
     msg = existing.get("message", {})
-    parts = _attachment_parts(msg.get("payload", {}))
+    payload = msg.get("payload", {})
+    parts = _attachment_parts(payload)
     keep = [] if drop_attachments else [a for a in parts if not a["inline"]]
     dropped = [a["filename"] for a in parts if a not in keep and not a["inline"]]
-    kept: list[tuple[str, str, bytes]] = []
-    for a in keep:
+
+    def _dl(part: dict) -> bytes:
         try:
             got = (
                 svc.users().messages().attachments()
-                .get(userId="me", messageId=msg.get("id", ""), id=a["id"])
+                .get(userId="me", messageId=msg.get("id", ""), id=part["id"])
                 .execute(num_retries=3)
             )
         except HttpError as e:
-            _handle(e, draft_id)
-        kept.append((a["filename"], a["mime"], _decode_bytes(got["data"])))
+            _handle(e, draft_id, lookup=True)
+        return _decode_bytes(got["data"])
+
+    kept: list[tuple[str, str, bytes]] = [(a["filename"], a["mime"], _dl(a)) for a in keep]
+    kept_inline: list[tuple[str, str, str, bytes]] = []
+    if body is None:
+        body = _find_mime(payload, "text/plain")
+        existing_html = _find_mime(payload, "text/html")
+        html_body = existing_html or None
+        if html_body:
+            kept_inline = [
+                (a["cid"], a["filename"], a["mime"], _dl(a))
+                for a in parts
+                if a["inline"] and a.get("cid")
+            ]
+        inline_dropped = 0
+    else:
+        inline_dropped = inline_images(_find_mime(payload, "text/html"))[0]
+
     f = _preserved_fields(msg, subject_override)
     if to_override is not None:
         f["to"] = to_override
@@ -960,6 +1001,7 @@ def update_draft(
         references=f["references"],
         attachments=attachments,
         kept=kept,
+        kept_inline=kept_inline or None,
     )
     message: dict = {"raw": raw}
     if f["thread_id"]:
@@ -972,9 +1014,8 @@ def update_draft(
             .execute(num_retries=3)
         )
     except HttpError as e:
-        _handle(e, draft_id)
-    inline = inline_images(_find_mime(msg.get("payload", {}), "text/html"))[0]
-    return DraftUpdate(d["id"], [k[0] for k in kept], [p.name for p in attachments or []], dropped, inline)
+        _handle(e, draft_id, lookup=True)
+    return DraftUpdate(d["id"], [k[0] for k in kept], [p.name for p in attachments or []], dropped, inline_dropped)
 
 
 def delete_draft(draft_id: str, *, yes: bool = False) -> None:
@@ -986,7 +1027,7 @@ def delete_draft(draft_id: str, *, yes: bool = False) -> None:
     try:
         svc.users().drafts().delete(userId="me", id=draft_id).execute(num_retries=3)
     except HttpError as e:
-        _handle(e, draft_id)
+        _handle(e, draft_id, lookup=True)
 
 
 def send_allowed() -> bool:
@@ -1005,7 +1046,7 @@ def send_draft(draft_id: str) -> str:
     try:
         sent = svc.users().drafts().send(userId="me", body={"id": draft_id}).execute(num_retries=3)
     except HttpError as e:
-        _handle(e, draft_id)
+        _handle(e, draft_id, lookup=True)
     return sent.get("id", "")
 
 

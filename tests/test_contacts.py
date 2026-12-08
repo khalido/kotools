@@ -446,6 +446,20 @@ def test_people_registered_in_google_auth_apis():
     assert google_auth._APIS["people"] == ("people", "v1")
 
 
+def test_cli_contacts_search_miss_hints_other(monkeypatch):
+    monkeypatch.setattr(contacts, "search", lambda q, n=10, include_other=False: [])
+    monkeypatch.setattr(
+        google_auth,
+        "account_status",
+        lambda name, lookup=False: google_auth.AccountStatus(name, "oauth", "me@example.com", [], None),
+    )
+    r1 = CliRunner().invoke(app, ["contacts", "search", "nobody"])
+    assert r1.exit_code == 0 and "--other" in r1.stderr
+
+    r2 = CliRunner().invoke(app, ["contacts", "search", "nobody", "--other"])
+    assert r2.exit_code == 0 and "--other" not in r2.stderr
+
+
 @pytest.mark.skipif(
     not os.environ.get("KO_LIVE_TESTS") or not google_auth.token_file().exists(),
     reason="live smoke test (requires KO_LIVE_TESTS=1 and a signed-in Google token)",

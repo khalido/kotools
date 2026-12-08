@@ -33,6 +33,26 @@ Done (2026-11-30):
 **Still to do**
 - Re-consent `kd` / `sfl` (`ko google auth kd` / `sfl`) whenever you want `contacts`, `other-contacts`, and `youtube` on those accounts too.
 
+## Brief: local WhatsApp reader (`ko wa`, read-only)
+
+Verified on KO's Mac (2026-12-08): WhatsApp Desktop stores its local message history in an unencrypted Core Data SQLite database (WAL mode) at:
+`~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite` (~178 MB, actively synced by the desktop app; companion `ContactsV2.sqlite` in the same folder).
+
+**Key schema facts (to verify once readable):**
+- Tables: `ZWACHATSESSION` (chats/groups, e.g. Everx CRM), `ZWAMESSAGE` (messages, `ZTEXT`, `ZISFROMME`, `ZMESSAGEDATE`, `ZCHATSESSION`, `ZGROUPMEMBER`), `ZWAGROUPMEMBER` + `ZWAPHONENUMBERLIDPAIR` / `ContactsV2.sqlite` (needed to resolve modern `@lid` group sender IDs to names/numbers).
+- Timestamps are Core Data epoch (`2001-01-01`), i.e. Unix timestamp `= ZMESSAGEDATE + 978307200`.
+- Open read-only with `sqlite3.connect("file:<path>?mode=ro&immutable=0", uri=True)` (or copy/backup if WhatsApp holds a lock — WAL mode generally allows concurrent readers).
+
+**macOS permission gate (TCC):**
+- `~/Library/Group Containers/` is protected by **System Settings → Privacy & Security → Full Disk Access**. Without it, opening the file raises `PermissionError` (`EPERM`).
+- **Recommended privacy boundary:** grant Full Disk Access to your terminal app (Ghostty / Terminal / iTerm) rather than Antigravity, so you can run `ko wa` from a shell while keeping Antigravity out of `Group Containers`. If `ko wa` hits `EPERM`, fail cleanly (`code="auth"`) naming the exact System Settings pane.
+
+**Proposed read-only CLI surface (zero new deps, stdlib `sqlite3`):**
+- `ko wa` / `ko wa chats [-n 20] [--json]` — recent chats & groups with last-message time and unread count.
+- `ko wa read "<chat>" [-n 30] [--since 7d] [--json]` — substring match on chat/group title (e.g. `ko wa read "everx crm"`), sender-resolved transcript.
+- `ko wa search "<query>" [--chat "<chat>"] [-n 20] [--json]` — message search across chats or scoped to one group.
+- Read-only by construction (no send/write commands).
+
 ## Waiting on KO
 
 - Telemetry check: set `POSTHOG_API_KEY` and `[telemetry] enabled = true`, run `ko llm "hi"` and `ko ai`, check `$ai_generation` events land in PostHog, close issue #2.

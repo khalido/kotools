@@ -365,15 +365,16 @@ def set_add_target(account: str, calendar: str | None = None) -> Calendar | None
 
 def parse_when(s: str) -> tuple[bool, date | datetime]:
     """A CLI date/time string -> (all_day, value). Accepts 'today' / 'tomorrow' / 'YYYY-MM-DD'
-    (all-day) or 'YYYY-MM-DDTHH:MM' (timed, in the local zone). Raises ValueError otherwise."""
+    (all-day) or 'YYYY-MM-DDTHH:MM' / 'YYYY-MM-DD HH:MM' (timed, in the local zone).
+    Raises ValueError otherwise."""
     s = s.strip()
     today = _now().date()  # the configured zone, not the host's
     if s == "today":
         return True, today
     if s == "tomorrow":
         return True, today + timedelta(days=1)
-    if "T" in s:
-        dt = datetime.fromisoformat(s)
+    if "T" in s or " " in s:
+        dt = datetime.fromisoformat(s.replace(" ", "T", 1))
         return False, (dt.replace(tzinfo=tz()) if dt.tzinfo is None else dt)
     return True, date.fromisoformat(s)
 

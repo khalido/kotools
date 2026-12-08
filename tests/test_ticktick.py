@@ -83,6 +83,7 @@ def test_parse_due_shapes():
     assert all_day and when == "2026-07-29T00:00:00+1000"  # TickTick's offset has no colon
     timed, when = ticktick.parse_due("2026-07-29T18:30")
     assert not timed and when == "2026-07-29T18:30:00+1000"
+    assert ticktick.parse_due("2026-07-29 18:30") == (False, "2026-07-29T18:30:00+1000")
     assert ticktick.parse_due("today")[0] is True
     assert ticktick.parse_due("tomorrow")[0] is True
     with pytest.raises(ValueError):
