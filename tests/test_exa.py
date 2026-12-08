@@ -281,3 +281,27 @@ def test_cli_refuses_conflicting_content_flags_before_spending(monkeypatch):
     monkeypatch.setattr(exa, "search", lambda q, **kw: called.append(q) or [])
     r = CliRunner().invoke(app, ["exa", "search", "x", "--no-text", "--long", "--json"])
     assert r.exit_code == 2 and '"code": "usage"' in r.stderr and not called
+
+
+def test_cli_exa_multiword_days_objective_unclipped_long_and_get_json(monkeypatch, fake_client):
+    import json
+
+    long_text = "word " * 300  # 1,500 chars — must not clip at 500 under --long
+    seen: dict = {}
+
+    def fake_search(q, **kw):
+        seen["q"] = q
+        seen.update(kw)
+        return [exa.ExaResult(url="https://a.com", title="A", score=0.5, published_date="2026-12-01", text=long_text)]
+
+    monkeypatch.setattr(exa, "search", fake_search)
+    r = runner.invoke(app, ["exa", "search", "svelte", "5", "runes", "--days", "7", "--objective", "official docs", "--long"])
+    assert r.exit_code == 0, r.output
+    assert seen["q"] == "svelte 5 runes" and seen["since_days"] == 7 and seen["objective"] == "official docs"
+    assert len(r.stdout) > 1400
+
+    rg = runner.invoke(app, ["exa", "get", "https://ok.com", "https://dead.com", "--json"])
+    assert rg.exit_code == 0, rg.output
+    rows = json.loads(rg.stdout)
+    assert rows[0]["status"] == "success" and rows[0]["text"] == "hello"
+    assert rows[1]["status"] == "error" and rows[1]["text"] == ""

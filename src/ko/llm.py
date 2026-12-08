@@ -297,8 +297,12 @@ def _batch_agent(question: str, n: int, model: str):
     return Agent(resolve(model), output_type=StructuredDict(schema, name="PerRow"))
 
 
+_EACH_ROW_MAX_CHARS = 1600  # keep 20-row Jev batches lean when piping verbose JSON (e.g. `ko exa --json`)
+
+
 def _row_text(row) -> str:
-    return row if isinstance(row, str) else json.dumps(row, ensure_ascii=False, default=str)
+    text = row if isinstance(row, str) else json.dumps(row, ensure_ascii=False, default=str)
+    return text if len(text) <= _EACH_ROW_MAX_CHARS else text[: _EACH_ROW_MAX_CHARS - 1] + "…"
 
 
 # decide_each's batches that failed twice and were asked one row at a time — CLI layers print them.

@@ -287,3 +287,18 @@ def test_unknown_brand_name_errors_listing_available(monkeypatch, tmp_path):
 def test_empty_brand_ref_means_unbranded_not_config_fallback(monkeypatch, tmp_path):
     monkeypatch.setenv("KO_BRAND", str(tmp_path / "b.yml"))
     assert pdf.brand_path("") is None  # --brand "" = render unbranded, ignore the config chain
+
+
+def test_toc_formatted_heading_anchor_escapes_and_table_rows_break_cleanly():
+    html = pdf.build_html(
+        "# Proposal\n\n## **Fees** & Scope\n\n| A | B |\n| - | - |\n| 1 | 2 |\n",
+        brand=pdf.BRAND,
+        title="Proposal",
+        style=pdf.resolve_style("report"),
+    )
+    assert 'href="#fees-scope"' in html
+    assert '<h2 id="fees-scope"><strong>Fees</strong> &amp; Scope</h2>' in html
+    assert "1. Fees &amp; Scope" in html
+    assert "**Fees**" not in html
+    assert "tr {\n    break-inside: avoid;" in html
+    assert "table {\n    width: 100%;\n    border-collapse: collapse;\n    margin: 1em 0;\n    font-size: 8.5pt;\n}" in html

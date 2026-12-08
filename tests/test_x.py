@@ -253,3 +253,37 @@ def test_every_call_fits_the_installed_sdk(monkeypatch):
     x.list_posts("ai", handle="me")
     x.user_posts("jack")
     assert bound == ["search_recent", "search_all", "get_posts", "get_posts"]
+
+
+def test_note_tweet_full_text_and_cli_search_flags(monkeypatch):
+    from datetime import UTC, datetime
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    p = x._post(
+        {
+            "id": "99",
+            "author_id": "1",
+            "text": "truncated...",
+            "note_tweet": {"text": "Full long post " * 25},
+            "created_at": "2026-12-01T00:00:00Z",
+            "public_metrics": {"like_count": 5, "retweet_count": 1},
+        },
+        {"1": "alice"},
+    )
+    assert p.text.startswith("Full long post") and len(p.text) > 300
+
+    seen: dict = {}
+
+    def fake_search(q, n=10, days=7, top=False):
+        seen["q"] = q
+        return [x.Post("99", "Full long post " * 25, "alice", datetime(2026, 12, 1, tzinfo=UTC), 5, 1)]
+
+    monkeypatch.setattr(x, "search", fake_search)
+    r = CliRunner().invoke(app, ["x", "search", "claude", "code", "--no-rt", "--long"])
+    assert r.exit_code == 0, r.output
+    assert seen["q"] == "claude code -is:retweet"
+    assert len(r.stdout) > 350
+    assert "[x · 1 post(s) read" in r.stderr

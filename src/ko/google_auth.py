@@ -305,11 +305,12 @@ _ID_RE = {
     "document": re.compile(r"/document/d/([a-zA-Z0-9_-]+)"),
     "folder": re.compile(r"/folders/([a-zA-Z0-9_-]+)"),
 }
+_DRIVE_FILE_RE = re.compile(r"/file/d/([a-zA-Z0-9_-]+)")
 
 
 def id_from_url(value: str, kind: str) -> str:
-    """A Google file ID from a URL (`/spreadsheets/d/<id>`, `/document/d/<id>`) or a bare ID."""
-    m = _ID_RE[kind].search(value)
+    """A Google file ID from a URL (`/spreadsheets/d/<id>`, `/document/d/<id>`, `/file/d/<id>`) or a bare ID."""
+    m = _ID_RE[kind].search(value) or (None if kind == "folder" else _DRIVE_FILE_RE.search(value))
     return m.group(1) if m else value.strip()
 
 

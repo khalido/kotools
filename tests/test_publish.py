@@ -780,10 +780,30 @@ def test_new_prints_paths_on_stdout_and_pin_on_stderr(cli, tmp_path):
     assert all((tmp_path / line).exists() for line in result.stdout.splitlines())
 
 
-def test_new_md_with_pin_names_the_flag_that_was_passed(cli):
-    result = cli.run(app, ["publish", "new", "x", "--md", "--pin"])
-    assert result.exit_code == 2
-    assert "--pin implies --hono" in result.stderr
+def test_new_md_with_pin_uses_hono_md_shell_and_bare_pin_rejects(cli, tmp_path):
+    result = cli.run(app, ["publish", "new", "gated-md", "--md", "--pin"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "gated-md" / "public" / "README.md").exists()
+    assert publish.config_pin(tmp_path / "gated-md")
+
+    bad = cli.run(app, ["publish", "new", "x", "--bare", "--pin"])
+    assert bad.exit_code == 2
+    assert "mutually exclusive" in bad.stderr
+
+
+def test_up_pin_gate_warns_on_http_200_and_passes_on_401(cli, tmp_path, monkeypatch):
+    from ko import cli_ai
+
+    cli.run(app, ["publish", "new", "secret", "--pin"])
+    monkeypatch.setattr(cli_ai.publish_mod, "deploy", lambda *a, **k: "https://secret.example.dev")
+
+    monkeypatch.setattr(cli_ai.publish_mod, "check_url", lambda url: 401)
+    r401 = cli.run(app, ["publish", "up", "secret"])
+    assert r401.exit_code == 0 and "PIN gate active" in r401.stderr
+
+    monkeypatch.setattr(cli_ai.publish_mod, "check_url", lambda url: 200)
+    r200 = cli.run(app, ["publish", "up", "secret"])
+    assert r200.exit_code == 0 and "WARNING: HTTP 200" in r200.stderr and "PIN gate active" not in r200.stderr
 
 
 def test_up_error_goes_through_die(cli, tmp_path):

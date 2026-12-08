@@ -112,6 +112,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
     google = _google_status()
     return [
         ("hn", "Hacker News top/search/comments/item", "—", GREEN_NO_AUTH),
+        ("reddit", "Reddit search + threads (app-only OAuth; also powers `ko fetch` for Reddit)", "REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET (script app at reddit.com/prefs/apps)", _key_status("REDDIT_CLIENT_ID") if (config.key_source("REDDIT_CLIENT_ID") and config.key_source("REDDIT_CLIENT_SECRET")) else ("– optional", "yellow")),
         ("hf", "HF papers (top/search/info/get) + open-weight models", "—", GREEN_NO_AUTH),
         ("yt", "YouTube transcripts; video + channel metadata", "GOOGLE_CLOUD_API_KEY (info/channel); -s: GEMINI_FREE_API_KEY (free) else the gateway", _key_status("GOOGLE_CLOUD_API_KEY")),
         ("brief", "morning brief (cal+gmail+hn+hf → LLM)", f"{default_key or '?'} + Google auth (optional-degrade)", llm_status),

@@ -39,6 +39,7 @@ llms_mod = lazy("llms")
 papers_mod = lazy("papers")
 pkg_mod = lazy("pkg")
 polymarket_mod = lazy("polymarket")
+reddit_mod = lazy("reddit")
 tmdb_mod = lazy("tmdb")
 book_mod = lazy("book")
 x_mod = lazy("x")
@@ -98,6 +99,18 @@ app.add_typer(
     rich_help_panel=PANEL_EVERYDAY,
 )
 app.add_typer(polymarket_app, name="odds", hidden=True)  # the job's name; `polymarket` carries the help
+
+reddit_app = _NetTyper(
+    help="Reddit search + comment threads via official app-only OAuth (REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET). "
+    "Bare `ko reddit <keywords>` = `search`; `ko reddit <reddit-url>` = `thread`.",
+    no_args_is_help=True,
+)
+app.add_typer(
+    reddit_app,
+    name="reddit",
+    short_help="Reddit search + threads via app-only OAuth.",
+    rich_help_panel=PANEL_WEB,
+)
 
 hn_app = _NetTyper(
     help="Hacker News top stories, search (stories + comments), and discussions via Algolia (no auth). "
@@ -314,11 +327,13 @@ def _print_hits(results: list, long: bool = False) -> None:
             continue
         blurb = (r.text if long else None) or r.summary
         if blurb:
-            excerpt = " ".join(blurb.split())
-            if excerpt.startswith("Summary:"):  # Exa sometimes prefixes its summary
-                excerpt = excerpt[len("Summary:") :].lstrip(" -")
-            cap = 500 if long else 240
-            typer.echo(f"  {excerpt[:cap]}{'…' if len(excerpt) > cap else ''}")
+            if long and r.text:
+                typer.echo(f"  {r.text.strip()}")
+            else:
+                excerpt = " ".join(blurb.split())
+                if excerpt.startswith("Summary:"):  # Exa sometimes prefixes its summary
+                    excerpt = excerpt[len("Summary:") :].lstrip(" -")
+                typer.echo(f"  {excerpt[:240]}{'…' if len(excerpt) > 240 else ''}")
         typer.echo("")
 
 
@@ -333,7 +348,7 @@ def _print_hits(results: list, long: bool = False) -> None:
     rich_help_panel=PANEL_WEB,
 )
 def exa_search(
-    query: str = typer.Argument(..., help="semantic search query"),
+    query: list[str] = typer.Argument(..., help="semantic search query (multiple words need no quotes)"),
     n: int = typer.Option(10, "--n", "-n", help="max results"),
     domains: str = typer.Option(
         None,
@@ -343,6 +358,11 @@ def exa_search(
     ),
     exclude: str = typer.Option(
         None, "--exclude", help="comma-separated exclude domains"
+    ),
+    days: int = typer.Option(
+        None,
+        "--days",
+        help="ergonomic shortcut: results published within the last N days",
     ),
     since: int = typer.Option(
         None,
@@ -355,6 +375,9 @@ def exa_search(
     ),
     end_date: str = typer.Option(
         None, "--end-date", help="publish date ceiling (YYYY-MM-DD)"
+    ),
+    objective: str = typer.Option(
+        None, "--objective", help="goal for ranking/extracting passages (Exa's agent steering field)"
     ),
     search_type: str = typer.Option(
         None,
@@ -407,17 +430,22 @@ def exa_search(
             as_json=as_json,
             code="usage",
         )
+    if days is not None and since is not None:
+        _die("pass either --days or --since, not both", as_json=as_json, code="usage")
+    q = " ".join(query)
     results = exa_mod.search(
-        query,
+        q,
         n=n,
         include_domains=_parse_domains(domains),
         exclude_domains=_parse_domains(exclude),
+        since_days=days,
         since_months=since,
         start_published_date=start_date,
         end_published_date=end_date,
         type=search_type,
         category=category,
         max_age_hours=max_age_hours,
+        objective=objective,
         with_text=long,
         with_highlights=not (no_text or summary or long),
         with_summary=summary and not no_text,
@@ -427,7 +455,7 @@ def exa_search(
     for notice in exa_mod.last_notices:
         typer.echo(f"[exa notice] {notice}", err=True)
     if not results:
-        _no_results(f"No results for '{query}'.", as_json)
+        _no_results(f"No results for '{q}'.", as_json)
     if as_json:
         _emit_json(results)
         return
@@ -440,6 +468,7 @@ def exa_get(
     out: Path = typer.Option(
         None, "--out", "-o", help="write combined markdown to this path"
     ),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON array of {url, text, status}"),
 ) -> None:
     """Fetch clean markdown for known URLs. Prints concatenated markdown to stdout by default."""
     result = exa_mod.get_contents(urls)
@@ -449,12 +478,20 @@ def exa_get(
     # on failure); treat both "absent" and "empty text" as failed so agents see a partial run.
     got = {u: t for u, t in result.texts.items() if t}
     failed = [u for u in urls if u not in got]
+    reasons = {s.url: s.status for s in result.statuses if s.status and s.status != "success"}
     if failed:  # don't let failed URLs vanish silently — an agent should know it's partial
-        # Exa's statuses carry the reason (e.g. error/source); surface them when present.
-        reasons = {s.url: s.status for s in result.statuses if s.status and s.status != "success"}
         detail = ", ".join(f"{u} ({reasons[u]})" if u in reasons else u for u in failed)
         note = f"fetched {len(got)} of {len(urls)}; no content for: {detail}"
         typer.echo(f"[{note}]", err=True)
+    if as_json:
+        rows = [
+            {"url": u, "text": result.texts.get(u, ""), "status": reasons.get(u, "success" if u in got else "empty")}
+            for u in urls
+        ]
+        typer.echo(json.dumps(rows, ensure_ascii=False))
+        if not got:
+            raise typer.Exit(1)
+        return
     if not got:  # all URLs failed → runtime error (no output to give)
         _die(f"no content returned for any of the {len(urls)} URL(s)")
     sections = [f"# {url}\n\n{text}" for url, text in got.items()]
@@ -1166,7 +1203,7 @@ def pdf(
     # The ops script's recurring bug: forgetting --brand shipped a PDF footed
     # "yourbrand.dev". Only worth saying when the document actually shows the brand.
     # `--brand ""` is an explicit "render unbranded" — warning about a choice you just made is noise.
-    if brand != "" and pdf_mod.is_placeholder(used_brand) and pdf_mod.resolve_style(style).shows_brand:
+    if brand != "" and pdf_mod.is_placeholder(used_brand) and pdf_mod.last_shows_brand:
         typer.echo(
             f"note: no brand.yml found, so this reads '{pdf_mod.BRAND['name']}' — "
             f"drop one in {pdf_mod.brand_dir()}/ or set `[pdf] brand` in config.toml",
@@ -1178,7 +1215,8 @@ def pdf(
 # --- x helpers ---
 
 
-def _echo_posts(posts: list[x_mod.Post], as_json: bool) -> None:
+def _echo_posts(posts: list[x_mod.Post], as_json: bool, *, long: bool = False) -> None:
+    typer.echo(f"[x · {len(posts)} post(s) read · ~${len(posts) * 0.005:.3f}]", err=True)
     if as_json:
         # asdict() misses @property fields — inject url explicitly so JSON consumers
         # get the post link (text path already shows it via the property directly).
@@ -1186,11 +1224,15 @@ def _echo_posts(posts: list[x_mod.Post], as_json: bool) -> None:
         return
     for p in posts:
         date = p.created_at.strftime("%Y-%m-%d")
-        text = " ".join(p.text.split())  # collapse newlines for scanability
-        if len(text) > 200:
-            text = text[:200] + "…"
+        if long:
+            text = p.text.strip()
+        else:
+            text = " ".join(p.text.split())  # collapse newlines for scanability
+            if len(text) > 200:
+                text = text[:200] + "…"
         typer.echo(f"@{p.author}  {date}  {p.likes}♥ {p.reposts}rt")
-        typer.echo(f"  {text}")
+        for line in text.splitlines() or [""]:
+            typer.echo(f"  {line}")
         typer.echo(f"  {p.url}")
         typer.echo("")
 
@@ -1200,7 +1242,7 @@ def _echo_posts(posts: list[x_mod.Post], as_json: bool) -> None:
 
 @x_app.command("search")
 def x_search(
-    query: str = typer.Argument(
+    query: list[str] = typer.Argument(
         ..., help="X search query (supports operators like from:user, list:<id>, -is:retweet)"
     ),
     scope_list: str = typer.Option(
@@ -1220,14 +1262,19 @@ def x_search(
     top: bool = typer.Option(
         False, "--top", help="sort by relevancy instead of newest first (≤7-day only)"
     ),
+    no_rt: bool = typer.Option(False, "--no-rt", help="exclude retweets (adds -is:retweet)"),
+    long: bool = typer.Option(False, "--long", help="show full post text without 200-char clipping"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Search X posts. ≤7 days uses the recent index; >7 uses full-archive.
     `--list ai` scopes to a list; `ko x search "claude code" --list ai --days 90`."""
-    q = query
+    raw_q = " ".join(query)
+    q = raw_q
+    if no_rt and "-is:retweet" not in q:
+        q = f"{q} -is:retweet"
     if scope_list:
         lid = x_mod._resolve_list(scope_list, x_mod._default_handle())
-        q = f"{query} list:{lid}"
+        q = f"{q} list:{lid}"
     if days > 7:
         note = f"full-archive search, {days}d back — costs credits per read"
         if top:
@@ -1235,8 +1282,8 @@ def x_search(
         typer.echo(f"[{note}]", err=True)
     posts = x_mod.search(q, n=n, days=days, top=top)
     if not posts:
-        _no_results(f"No posts for '{query}' in the last {days} days.", as_json)
-    _echo_posts(posts, as_json)
+        _no_results(f"No posts for '{raw_q}' in the last {days} days.", as_json)
+    _echo_posts(posts, as_json, long=long)
 
 
 @x_app.command("list")
@@ -1251,13 +1298,14 @@ def x_list(
         "--n", "-n",
         help="max posts; API minimum 10 per read (X bills per post read) — smaller --n just truncates the display",
     ),
+    long: bool = typer.Option(False, "--long", help="show full post text without 200-char clipping"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Recent posts from an X list, newest first. By your list name, a list id, or a list URL."""
     posts = x_mod.list_posts(name, n=n)
     if not posts:
         _no_results(f"No recent posts in list '{name}'.", as_json)
-    _echo_posts(posts, as_json)
+    _echo_posts(posts, as_json, long=long)
 
 
 @x_app.command("user")
@@ -1270,6 +1318,7 @@ def x_user(
         "--n", "-n",
         help="max posts; API minimum 5 per read (X bills per post read) — smaller --n just truncates the display",
     ),
+    long: bool = typer.Option(False, "--long", help="show full post text without 200-char clipping"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Recent posts from one user's timeline, newest first (their tweets + retweets).
@@ -1277,7 +1326,7 @@ def x_user(
     posts = x_mod.user_posts(handle, n=n)
     if not posts:
         _no_results(f"No recent posts for {handle!r}.", as_json)
-    _echo_posts(posts, as_json)
+    _echo_posts(posts, as_json, long=long)
 
 
 @x_app.command("lists")
@@ -1774,7 +1823,7 @@ def yt_info(
 @yt_app.command("channel")
 def yt_channel(
     ref: str = typer.Argument(..., help="@handle, channel id (UC…), or channel URL"),
-    last: int = typer.Option(None, "--last", "-n", help="how many of the newest uploads (default 10; all of them with --since)"),
+    last: int = typer.Option(None, "--last", "--n", "-n", help="how many of the newest uploads (default 10; all of them with --since)"),
     since: str = typer.Option(None, "--since", help="only uploads from this date/time on: 2026-10-01 or 2026-10-01T09:00:00Z"),
     shorts: bool = typer.Option(False, "--shorts", help="include Shorts (left out by default)"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON with full descriptions"),
@@ -2107,3 +2156,56 @@ def polymarket_show(
 ) -> None:
     """One event with every open market and its probability."""
     _echo_events([polymarket_mod.event(ref)], as_json, per_event=None)
+
+
+# --- reddit commands ---
+
+
+@reddit_app.command("search")
+def reddit_search(
+    query: list[str] = typer.Argument(..., help="search query (multiple words need no quotes)"),
+    sub: str = typer.Option(None, "--sub", "-r", help="limit to one subreddit (e.g. LocalLLaMA or r/LocalLLaMA)"),
+    sort: str = typer.Option("relevance", "--sort", help="relevance | top | new | comments"),
+    days: int = typer.Option(None, "--days", "-d", help="only posts from the last N days"),
+    months: int = typer.Option(None, "--months", "-m", help="only posts from the last N months"),
+    n: int = typer.Option(15, "--n", "-n", min=1, max=100, help="max results"),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON array instead of TSV"),
+) -> None:
+    """Search Reddit posts (TSV: date, score, comments, subreddit, title, url). Composes with `ko fetch` / `ko reddit thread`."""
+    q = " ".join(query)
+    posts = reddit_mod.search(q, sub=sub, sort=sort, days=days, months=months, n=n)
+    if not posts:
+        scope = f" in r/{sub.removeprefix('r/')}" if sub else ""
+        _no_results(f"No Reddit posts for '{q}'{scope}.", as_json)
+    if as_json:
+        _emit_json(posts)
+        return
+    for p in posts:
+        typer.echo(
+            "\t".join(
+                (
+                    p.date or "-",
+                    str(p.score),
+                    str(p.num_comments),
+                    f"r/{p.subreddit}",
+                    _tsv_cell(p.title),
+                    p.url,
+                )
+            )
+        )
+
+
+@reddit_app.command("thread")
+def reddit_thread(
+    ref: str = typer.Argument(..., help="Reddit thread URL, redd.it/<id>, or bare post id"),
+    sort: str = typer.Option("top", "--sort", help="top | best | new | controversial | old | qa"),
+    n: int = typer.Option(50, "--n", "-n", min=0, help="max comments to show"),
+    depth: int = typer.Option(6, "--depth", min=1, help="max comment nesting depth"),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON {post, comments}"),
+) -> None:
+    """Read a Reddit post and its comment tree as clean Markdown."""
+    t = reddit_mod.thread(ref, sort=sort, limit=max(n, 1), depth=depth)
+    if as_json:
+        typer.echo(json.dumps(asdict(t), ensure_ascii=False))
+        return
+    typer.echo(reddit_mod.render_thread_md(t, max_comments=n).rstrip())

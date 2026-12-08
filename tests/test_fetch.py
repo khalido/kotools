@@ -917,3 +917,71 @@ def test_fetch_github_blob_readme_and_releases(monkeypatch):
 
     r_rel = fetch.fetch("https://github.com/vercel/ai/releases/tag/v6.0.0")
     assert r_rel.source == "github" and "# v6.0.0 — AI SDK 6 (2026-11-10)" in r_rel.text and "Big release" in r_rel.text
+
+
+def test_fetch_github_issue_and_pr(monkeypatch):
+    from ko import pkg as pkg_mod
+
+    monkeypatch.setattr(pkg_mod, "_gh_headers", dict)
+    routes = {
+        "https://api.github.com/repos/vercel/ai/issues/42": httpx.Response(
+            200,
+            json={
+                "title": "Fix streaming timeout",
+                "state": "open",
+                "user": {"login": "alice"},
+                "created_at": "2026-11-01T00:00:00Z",
+                "labels": [{"name": "bug"}],
+                "body": "Stream drops after 30s.",
+            },
+            request=httpx.Request("GET", "https://api.github.com/repos/vercel/ai/issues/42"),
+        ),
+        "https://api.github.com/repos/vercel/ai/issues/42/comments?per_page=30": httpx.Response(
+            200,
+            json=[{"user": {"login": "bob"}, "created_at": "2026-11-02T00:00:00Z", "body": "Confirmed on v6."}],
+            request=httpx.Request("GET", "https://api.github.com/repos/vercel/ai/issues/42/comments?per_page=30"),
+        ),
+    }
+    monkeypatch.setattr(
+        fetch.httpx,
+        "get",
+        lambda url, **kw: routes.get(str(url), httpx.Response(404, request=httpx.Request("GET", str(url)))),
+    )
+    r = fetch.fetch("https://github.com/vercel/ai/issues/42", fresh=True)
+    assert r.source == "github" and "# Issue #42: Fix streaming timeout" in r.text and "Confirmed on v6." in r.text
+
+
+def test_fetch_reddit_uses_oauth_when_configured_and_allows_s_slug(monkeypatch):
+    from ko import reddit as reddit_mod
+
+    # /r/python/comments/abc12/s/ is NOT a /r/<sub>/s/<code> share link
+    assert fetch._reddit_mirrors("https://www.reddit.com/r/python/comments/abc12/s/") is not None
+
+    post = reddit_mod.Post(
+        id="abc12",
+        title="OAuth thread",
+        subreddit="LocalLLaMA",
+        author="alice",
+        score=50,
+        num_comments=3,
+        created_utc=1750000000,
+        date="2025-06-15",
+        url="https://www.reddit.com/r/LocalLLaMA/comments/abc12/oauth_thread/",
+        selftext="Official API body",
+    )
+    monkeypatch.setattr(reddit_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(reddit_mod, "thread", lambda url: reddit_mod.Thread(post=post, comments=[]))
+    r = fetch.fetch("https://www.reddit.com/r/LocalLLaMA/comments/abc12/oauth_thread/", fresh=True)
+    assert r.source == "reddit" and "# OAuth thread" in r.text and "Official API body" in r.text
+
+    # Mirror dead + Wayback dead raises typed FetchError(code="blocked")
+    monkeypatch.setattr(reddit_mod, "is_configured", lambda: False)
+    monkeypatch.setattr(
+        fetch.httpx,
+        "get",
+        lambda url, **kw: httpx.Response(503, request=httpx.Request("GET", url)),
+    )
+    monkeypatch.setattr(fetch, "_wayback", lambda url, date: (_ for _ in ()).throw(RuntimeError("no snap")))
+    with pytest.raises(fetch.FetchError) as exc:
+        fetch.fetch("https://www.reddit.com/r/Python/comments/dead1/t/", fresh=True)
+    assert exc.value.code == "blocked"

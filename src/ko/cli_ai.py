@@ -81,7 +81,7 @@ publish_app = _NetTyper(
     help=(
         "Publish a folder to Cloudflare; re-publishing overwrites the same URL. "
         "Two steps: scaffold a site, then deploy it.\n\n"
-        "Scaffold pathways (`ko publish new <dir> [flag]`) — each drops a CLAUDE.md with how-to:\n\n"
+        "Scaffold pathways (`ko publish new <dir> \\[flag]`) — each drops a CLAUDE.md with how-to:\n\n"
         "• (default) static HTML page — Tailwind + Alpine, no build.\n\n"
         "• --md   markdown doc site — write .md (README is the hub); raw HTML/SVG + Tailwind + "
         "Alpine render inline for custom visuals; TOC, syntax highlighting, print/PDF.\n\n"
@@ -386,9 +386,14 @@ def _decide_each(question: str, text: str, opts: dict, *, yes: bool, as_json: bo
         ])
     else:
         err_cells = "error\t-" if (opts.get("choice") or opts.get("score")) else "error"
+        has_url = any(isinstance(row, dict) and row.get("url") for row in rows)
         for row, r in zip(rows, results):
             cells = err_cells if isinstance(r, Exception) else _answer_cells(r)
-            typer.echo(f"{cells}\t{_row_label(row)}")
+            if has_url:
+                url = str(row.get("url") or "") if isinstance(row, dict) else ""
+                typer.echo(f"{cells}\t{_row_label(row)}\t{url}")
+            else:
+                typer.echo(f"{cells}\t{_row_label(row)}")
     for note in llm_mod.last_fallbacks:
         typer.echo(f"[{note}]", err=True)
     for i in failed:
@@ -1166,11 +1171,11 @@ def publish_new(
     ),
 ) -> None:
     """Scaffold a site to publish. Default: static (Tailwind + Alpine). `--md` / `--bare` / `--hono`."""
-    if pin:
-        hono = True
+    if bare and pin:
+        _die("--bare and --pin are mutually exclusive (--pin uses the --hono Markdown/worker scaffold)", code="usage")
     if sum([md, bare, hono]) > 1:
-        _die("--md / --bare / --hono are mutually exclusive (--pin implies --hono)", code="usage")
-    mode = "md" if md else "bare" if bare else "hono" if hono else "static"
+        _die("--md / --bare / --hono are mutually exclusive", code="usage")
+    mode = "hono" if pin else ("md" if md else "bare" if bare else "hono" if hono else "static")
     folder = Path(path)
     written = publish_mod.scaffold(folder, title=title, mode=mode, pin=pin, name=name)
     if written:
@@ -1228,11 +1233,15 @@ def publish_up(
             typer.echo(f"🔒 PIN: {gate_pin}", err=True)
             note = (
                 "✓ live (PIN gate active)"
-                if code in (200, 401)
+                if code == 401
                 else (
-                    f"⚠ deployed but HTTP {code}"
-                    if code
-                    else "⚠ deployed but not reachable yet"
+                    "⚠ WARNING: HTTP 200 — PIN gate did NOT challenge (site may be publicly accessible!)"
+                    if code == 200
+                    else (
+                        f"⚠ deployed but HTTP {code}"
+                        if code
+                        else "⚠ deployed but not reachable yet"
+                    )
                 )
             )
         elif code == 200:

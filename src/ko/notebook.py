@@ -716,13 +716,33 @@ def poll_sources(
 
 
 def _markdown_title(text: str) -> str:
-    """First `# Heading` line from Markdown stdin, if any."""
-    for line in text.splitlines():
-        s = line.strip()
+    """First `# Heading` line from Markdown stdin, skipping leading YAML frontmatter or HTML comments."""
+    lines = text.splitlines()
+    i = 0
+    # Skip leading blank lines and YAML frontmatter (--- ... ---)
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i < len(lines) and lines[i].strip() == "---":
+        end = next((j for j in range(i + 1, len(lines)) if lines[j].strip() == "---"), None)
+        if end is not None:
+            i = end + 1
+    in_comment = False
+    while i < len(lines):
+        s = lines[i].strip()
+        i += 1
+        if not s:
+            continue
+        if in_comment:
+            if "-->" in s:
+                in_comment = False
+            continue
+        if s.startswith("<!--"):
+            if "-->" not in s:
+                in_comment = True
+            continue
         if s.startswith("# "):
             return s[2:].strip()[:200]
-        if s:
-            break
+        break
     return ""
 
 

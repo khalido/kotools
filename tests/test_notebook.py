@@ -492,6 +492,11 @@ def test_requests_exception_becomes_network_error(monkeypatch):
         notebook.list_notebooks()
 
 
+def test_markdown_title_skips_frontmatter_and_html_comments():
+    assert notebook._markdown_title("<!-- source: report.pdf -->\n\n# Q4 Summary\n\nBody") == "Q4 Summary"
+    assert notebook._markdown_title("---\ntitle: x\n---\n\n<!-- note -->\n# Real Heading\n") == "Real Heading"
+
+
 def test_cli_nb_ls_show_new_and_add_exit_codes(monkeypatch):
     monkeypatch.setattr(
         google_auth,

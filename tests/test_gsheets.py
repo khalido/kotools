@@ -257,10 +257,35 @@ def test_cli_parse_cells_and_norm_block():
     assert _parse_cells("a\tb\n") == [["a", "b"]]  # trailing newline dropped
     assert _parse_cells("[[1, 2], [3, 4]]") == [[1, 2], [3, 4]]
     assert _parse_cells('["x", "y"]') == [["x", "y"]]  # 1D -> a single row
+    assert _parse_cells("[BLOCKED] waiting on client") == [["[BLOCKED] waiting on client"]]
+    assert _parse_cells("\tsecond\n") == [["", "second"]]  # leading blank col must not shift left
     assert _parse_cells("") == [[""]]  # empty input must not crash
     assert _norm_block("n") == [["n"]]
     assert _norm_block([1, 2]) == [[1, 2]]  # row
     assert _norm_block([[1], [2]]) == [[1], [2]]  # 2D as-is
+
+
+def test_cli_gsheets_trailing_account_and_stdin_dash(monkeypatch):
+    import os
+
+    from typer.testing import CliRunner
+
+    from ko import cli_google, google_auth
+    from ko.cli import app
+
+    assert google_auth.id_from_url("https://drive.google.com/file/d/ABC_123/view", "document") == "ABC_123"
+    seen: list[tuple] = []
+
+    def fake_write(sid, anchor, values, **kw):
+        seen.append((os.environ.get("KO_GOOGLE_ACCOUNT"), sid, anchor, values))
+        return 1
+
+    monkeypatch.setattr(cli_google.gsheets_mod, "resolve_sheet", lambda s: s)
+    monkeypatch.setattr(cli_google.gsheets_mod, "write_values", fake_write)
+    monkeypatch.delenv("KO_GOOGLE_ACCOUNT", raising=False)
+    r = CliRunner().invoke(app, ["gsheets", "set", "s1", "Tab!A2", "-", "-a", "sfl"], input="[BLOCKED] client\n")
+    assert r.exit_code == 0, r.output
+    assert seen == [("sfl", "s1", "Tab!A2", [["[BLOCKED] client"]])]
 
 
 def test_quote_tab():

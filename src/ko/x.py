@@ -113,9 +113,11 @@ def _post(p, users: dict[str, str]) -> Post:
     created = _field(p, "created_at")
     if isinstance(created, str):
         created = datetime.fromisoformat(created)
+    note = _field(p, "note_tweet")
+    full_text = (_field(note, "text", "") if note else "") or _field(p, "text", "")
     return Post(
         id=str(_field(p, "id")),
-        text=_field(p, "text", ""),
+        text=full_text,
         author=users.get(
             str(_field(p, "author_id", "")), "i"
         ),  # 'i' → x.com/i/status/<id> still resolves
@@ -139,7 +141,7 @@ def search(
         "query": query,
         "max_results": _page_size(n, 10),
         "start_time": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "post_fields": ["created_at", "public_metrics", "author_id"],
+        "post_fields": ["created_at", "public_metrics", "author_id", "note_tweet"],
         "expansions": ["author_id"],
         "user_fields": ["username"],
     }
@@ -282,7 +284,7 @@ def list_posts(
     pages = _client().lists.get_posts(
         id=_resolve_list(name, handle),
         max_results=_page_size(n, 10),
-        post_fields=["created_at", "public_metrics", "author_id"],
+        post_fields=["created_at", "public_metrics", "author_id", "note_tweet"],
         expansions=["author_id"],
         user_fields=["username"],
     )
@@ -303,7 +305,7 @@ def user_posts(handle: str, n: int = DEFAULT_MAX_RESULTS) -> list[Post]:
     pages = _client().users.get_posts(
         id=uid,
         max_results=_page_size(n, 5),
-        post_fields=["created_at", "public_metrics", "author_id"],
+        post_fields=["created_at", "public_metrics", "author_id", "note_tweet"],
         expansions=["author_id"],
         user_fields=["username"],
     )

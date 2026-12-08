@@ -387,12 +387,16 @@ def _emit_rows(rows: list[list], as_json: bool) -> None:
 def _parse_cells(text: str) -> list[list]:
     """CLI write data -> 2D values. A JSON array (1D -> one row, 2D -> as-is) if it
     parses; else TSV (newlines = rows, tabs = cells); a bare scalar -> a single cell."""
-    text = text.strip()
-    if text[:1] in ("[", "{"):  # tuple, not substring — "" in "[{" is True
-        return _norm_block(json.loads(text))
-    if "\t" in text or "\n" in text:
-        return [line.split("\t") for line in text.splitlines()]  # drops trailing-newline row
-    return [[text]]
+    raw = text.strip("\r\n")
+    trimmed = raw.strip()
+    if trimmed[:1] in ("[", "{"):  # tuple, not substring — "" in "[{" is True
+        try:
+            return _norm_block(json.loads(trimmed))
+        except ValueError:
+            pass  # plain text like "[BLOCKED] waiting on client" — treat as TSV/scalar
+    if "\t" in raw or "\n" in raw:
+        return [line.split("\t") for line in raw.splitlines()]  # drops trailing-newline row
+    return [[trimmed]]
 
 
 def _norm_block(val) -> list[list]:
@@ -418,11 +422,13 @@ def _gsheets_account(
 @gsheets_app.command("info")
 def gsheets_info(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(
         False, "--json", help="emit JSON instead of plain text"
     ),
 ) -> None:
     """Show a sheet's title and tab names."""
+    _set_account(account)
     info = gsheets_mod.get_info(gsheets_mod.resolve_sheet(spreadsheet_id))
     if as_json:
         _emit_json(info)
@@ -435,9 +441,11 @@ def gsheets_info(
 @gsheets_app.command("tabs")
 def gsheets_tabs(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit a JSON array of tab names"),
 ) -> None:
     """List tab names, one per line (machine-friendly)."""
+    _set_account(account)
     info = gsheets_mod.get_info(gsheets_mod.resolve_sheet(spreadsheet_id))
     if as_json:
         typer.echo(json.dumps(info.tabs))
@@ -454,6 +462,7 @@ def gsheets_get(
         help="A1 range ('Jobs!A4:T10'), a bare tab name ('Cars' = that tab's whole used range), or "
         "omit entirely for the first tab's used range",
     ),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(
         False, "--json", help="emit JSON (2D array) instead of TSV"
     ),
@@ -467,6 +476,7 @@ def gsheets_get(
     """Fetch an A1 range, a whole tab (bare tab name), or — with no range — the first tab's used
     range. TSV by default; --json for a 2D array. Rows are padded to a rectangle, so a short row
     never shifts columns under `cut -f` / JSON indexing."""
+    _set_account(account)
     if raw and formula:
         _die("--raw and --formula are mutually exclusive", as_json=as_json, code="usage")
     render = "UNFORMATTED_VALUE" if raw else "FORMULA" if formula else "FORMATTED_VALUE"
@@ -486,8 +496,9 @@ def gsheets_set(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
     range_name: str = typer.Argument(..., help="target anchor, e.g. 'Tab!A2' (top-left cell)"),
     data: str = typer.Argument(
-        None, help="value, TSV, or JSON 2D array (omit to read stdin)"
+        None, help="value, TSV, or JSON 2D array (omit or '-' to read stdin)"
     ),
+    account: str = _ACCOUNT_OPT,
     raw: bool = typer.Option(
         False, "--raw", help="write literally (default parses formulas/dates like typing)"
     ),
@@ -495,7 +506,8 @@ def gsheets_set(
 ) -> None:
     """Write to a sheet from a top-left anchor; the range comes from the data shape.
     Refuses to clobber non-empty cells unless --overwrite (the error lists them)."""
-    text = data if data is not None else sys.stdin.read()
+    _set_account(account)
+    text = sys.stdin.read() if (data is None or data == "-") else data
     anchor = range_name.split(":")[0]
     try:
         n = gsheets_mod.write_values(
@@ -514,8 +526,9 @@ def gsheets_set(
 def gsheets_put(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
     json_file: Path = typer.Argument(
-        None, help="JSON {anchor: value} file (omit to read stdin)"
+        None, help="JSON {anchor: value} file (omit or '-' to read stdin)"
     ),
+    account: str = _ACCOUNT_OPT,
     raw: bool = typer.Option(
         False, "--raw", help="write literally (default parses like typing)"
     ),
@@ -524,7 +537,8 @@ def gsheets_put(
     """Bulk-write many ranges in ONE API call. JSON maps each top-left anchor to a value
     (scalar | row list | 2D list): {"Tab!A1": [["h1","h2"],[1,2]], "Tab!E1": "note"}.
     Same overwrite guard as `set`, checked across every target."""
-    raw_json = json_file.read_text() if json_file else sys.stdin.read()
+    _set_account(account)
+    raw_json = sys.stdin.read() if (json_file is None or str(json_file) == "-") else json_file.read_text()
     try:
         obj = json.loads(raw_json)
         if not isinstance(obj, dict):
@@ -546,9 +560,11 @@ def gsheets_find(
         False, "--formula", help="search formulas, not displayed values"
     ),
     tab: list[str] = typer.Option(None, "--tab", help="limit to these tab(s); repeatable"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON array of {tab, ref, cell}"),
 ) -> None:
     """Search every cell of every tab. TSV: tab, A1 ref, cell."""
+    _set_account(account)
     hits = gsheets_mod.find_cells(
         gsheets_mod.resolve_sheet(spreadsheet_id), text, formula=formula, tabs=tab or None
     )
@@ -610,8 +626,10 @@ def gsheets_header(
     freeze: bool = typer.Option(
         False, "--freeze", help="freeze rows up to and including this one (needs a bounded range)"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Format a row as a header: bold + fill, optionally frozen."""
+    _set_account(account)
     try:
         gsheets_mod.format_header(
             gsheets_mod.resolve_sheet(spreadsheet_id),
@@ -629,8 +647,10 @@ def gsheets_header(
 def gsheets_add_tab(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
     title: str = typer.Argument(..., help="new tab name"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Add a tab; prints its sheetId (gid)."""
+    _set_account(account)
     gid = gsheets_mod.add_tab(gsheets_mod.resolve_sheet(spreadsheet_id), title)
     typer.echo(str(gid))
 
@@ -642,10 +662,12 @@ def gsheets_dup_tab(
     new_name: str = typer.Argument(
         None, help="name for the copy (default: 'Copy of <tab>'); must not already exist"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Duplicate a tab — formatting, formulas and all — right after the source; prints the new gid.
 
     The invoice move: dup last month's tab, then `set`/`replace` the values."""
+    _set_account(account)
     gid = gsheets_mod.duplicate_tab(gsheets_mod.resolve_sheet(spreadsheet_id), source, new_name)
     typer.echo(f"duplicated {source!r} -> {new_name or f'Copy of {source}'!r}", err=True)
     typer.echo(str(gid))
@@ -658,8 +680,10 @@ def gsheets_delete_tab(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="skip the confirm (required when not a TTY)"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Delete a tab by name. Destructive — checks the tab exists, then confirms first."""
+    _set_account(account)
     sid = gsheets_mod.resolve_sheet(spreadsheet_id)
     info = gsheets_mod.get_info(sid)
     if title not in info.tabs:
@@ -684,11 +708,13 @@ def gsheets_pdf(
     size: str = typer.Option("A4", "--size", help="paper size (A4, letter, legal, A3, …)"),
     landscape: bool = typer.Option(False, "--landscape", help="landscape instead of portrait"),
     gridlines: bool = typer.Option(False, "--gridlines", help="include gridlines"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Print a tab (or the whole sheet) to PDF — A4 portrait, fit-to-width by default.
 
     The invoice move: `ko gsheets pdf <sheet> kodev-008` → kodev-008.pdf, ready to send.
     Prints the saved path (stdout)."""
+    _set_account(account)
     sid = gsheets_mod.resolve_sheet(spreadsheet_id)
     pdf = gsheets_mod.export_pdf(
         sid, tab, size=size, landscape=landscape, gridlines=gridlines
@@ -709,10 +735,12 @@ def gsheets_insert_rows(
     no_inherit: bool = typer.Option(
         False, "--no-inherit", help="blank rows instead of inheriting formatting from the row above"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Insert blank rows before ROW. Formatting/formulas inherit from the row above by default.
 
     The line-items move: insert mid-table and the layout (and =SUM ranges) stretch."""
+    _set_account(account)
     if row < 1:
         _die("row is 1-based — the first row is 1", code="usage")
     gsheets_mod.insert_dimension(
@@ -735,8 +763,10 @@ def gsheets_insert_cols(
     no_inherit: bool = typer.Option(
         False, "--no-inherit", help="blank columns instead of inheriting formatting from the left"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Insert blank columns before COL. Formatting inherits from the column to the left by default."""
+    _set_account(account)
     if col.isdigit():
         col_n = int(col)
     elif col.isalpha():
@@ -769,10 +799,12 @@ def gsheets_replace(
     in_formulas: bool = typer.Option(
         False, "--in-formulas", help="also replace inside formulas (default: values only)"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Find & replace across a tab. Prints how many occurrences changed.
 
     Pairs with dup-tab: duplicate an invoice, then swap the old id/dates for new ones."""
+    _set_account(account)
     if not tab and not all_tabs:
         _die("pick a --tab, or pass --all-tabs to touch the whole spreadsheet", code="usage")
     n = gsheets_mod.find_replace(
@@ -789,8 +821,10 @@ def gsheets_replace(
 @gsheets_app.command("new")
 def gsheets_new(
     title: str = typer.Argument(..., help="title for the new spreadsheet"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Create a new spreadsheet; prints its ID (stdout) and URL (stderr)."""
+    _set_account(account)
     new_id = gsheets_mod.create_spreadsheet(title)
     typer.echo(new_id)
     typer.echo(f"https://docs.google.com/spreadsheets/d/{new_id}/edit", err=True)
@@ -800,8 +834,10 @@ def gsheets_new(
 def gsheets_clear(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
     range_name: str = typer.Argument(..., help="range to clear (values only; formatting survives)"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Clear the values in a range. Formatting, notes, and validation survive."""
+    _set_account(account)
     cleared = gsheets_mod.clear_range(gsheets_mod.resolve_sheet(spreadsheet_id), range_name)
     typer.echo(f"cleared {cleared}", err=True)
 
@@ -852,10 +888,12 @@ def _guard_comment_orphans(doc: str, find: str) -> None:
 @gdocs_app.command("tabs")
 def gdocs_tabs(
     doc: str = typer.Argument(..., help="Google Doc ID or URL"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit a JSON array of {index,title,tab_id,nesting_level}"),
 ) -> None:
     """List a doc's tabs (TSV: index, title, tabId; sub-tabs indented). Per-client shared docs
     keep one tab per client — feed a tabId or title to get/replace/append `--tab`."""
+    _set_account(account)
     tabs = gdocs_mod.list_tabs(doc)
     if as_json:
         _emit_json(tabs)
@@ -871,17 +909,23 @@ def gdocs_get(
     tab: str = typer.Option(
         None, "--tab", help="read just one tab (title, case-insensitive, or a raw tabId) — see `tabs`"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Read a Doc as Markdown (tables included) — pipe it to an LLM/agent, or save with -o.
     `--tab` reads one tab as markdown-ish plain text (Drive export can't scope to a tab, so it's
     walked from the Docs API — headings/bullets kept, tables noted)."""
+    _set_account(account)
     md = gdocs_mod.get_tab_text(doc, tab) if tab else gdrive_mod.export_markdown(doc)
     _write_doc(md, out)
 
 
 @gdocs_app.command("info")
-def gdocs_info(doc: str = typer.Argument(..., help="Google Doc ID or URL")) -> None:
+def gdocs_info(
+    doc: str = typer.Argument(..., help="Google Doc ID or URL"),
+    account: str = _ACCOUNT_OPT,
+) -> None:
     """Show a doc's title (stdout) and id (stderr)."""
+    _set_account(account)
     info = gdocs_mod.get_info(doc)
     typer.echo(info.title)
     typer.echo(info.id, err=True)
@@ -890,14 +934,16 @@ def gdocs_info(doc: str = typer.Argument(..., help="Google Doc ID or URL")) -> N
 @gdocs_app.command("append")
 def gdocs_append(
     doc: str = typer.Argument(..., help="Google Doc ID or URL"),
-    text: str = typer.Argument(None, help="text to append (omit to read stdin)"),
+    text: str = typer.Argument(None, help="text to append (omit or '-' to read stdin)"),
     tab: str = typer.Option(
         None, "--tab", help="append to the end of one tab (title or tabId); else the whole doc"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Append text to the end of a doc (or of one tab with --tab). On a multi-tab doc `--tab` is
     required (a bare append would land in the first tab only — surprising)."""
-    body = text if text is not None else sys.stdin.read()
+    _set_account(account)
+    body = sys.stdin.read() if (text is None or text == "-") else text
     if tab is None:
         _guard_multi_tab(doc)  # multi-tab: force an explicit --tab (bare append hits tab 0)
     n = gdocs_mod.append_text(doc, body, tab=tab)
@@ -919,12 +965,14 @@ def gdocs_replace(
     force: bool = typer.Option(
         False, "--force", help="with --tab: replace even if it would orphan a comment's anchor"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Replace every occurrence of FIND with REPLACE. `--tab` scopes it to one tab; a bare replace
     hits the whole doc. On a MULTI-TAB doc a bare replace refuses (it would rewrite every tab —
     e.g. every client in a per-client doc) — pass `--tab` or `--all-tabs`. With --tab, first
     checks open comments and refuses if the replaced text is a comment's quoted anchor (would
     orphan the thread) — `--force` overrides."""
+    _set_account(account)
     if tab is not None:
         tab_id = gdocs_mod.resolve_tab(doc, tab)
         if not force:
@@ -941,9 +989,11 @@ def gdocs_replace(
 def gdocs_add_tab(
     doc: str = typer.Argument(..., help="Google Doc ID or URL"),
     title: str = typer.Argument(..., help="title for the new tab"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Add a tab to a Doc (e.g. a new client/topic in a shared doc); prints its tabId (stdout).
     Then `append --tab <title>` to fill it. Creates a top-level tab at the end."""
+    _set_account(account)
     tab_id = gdocs_mod.add_tab(doc, title)
     typer.echo(tab_id)
     typer.echo(f"added tab {title!r}", err=True)
@@ -1012,9 +1062,11 @@ def gdocs_push(
         None, "--folder", "-f", help="folder for a NEW doc: id, /folders/ URL, or a name to find-or-create"
     ),
     force: bool = typer.Option(False, "--force", help="skip the overwrite diff/confirm when updating"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Markdown → Google Doc: prints the id (stdout) + URL (stderr); with TARGET, re-imports into that
     Doc in place after a diff + confirm. Example: `ko gdocs push proposal.md -f Proposals`."""
+    _set_account(account)
     if str(markdown_file) == "-":
         md = sys.stdin.read()
     elif not markdown_file.is_file():
@@ -1039,9 +1091,11 @@ def gdocs_push(
 def gdocs_comments(
     doc: str = typer.Argument(..., help="Google Doc ID or URL"),
     show_all: bool = typer.Option(False, "--all", help="include resolved comments"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of pretty text"),
 ) -> None:
     """Read review comments + replies off a Doc. Resolved are hidden unless --all."""
+    _set_account(account)
     comments = gdrive_mod.list_comments(doc, include_resolved=show_all)
     if as_json:
         typer.echo(json.dumps(comments, default=str))
@@ -1064,10 +1118,12 @@ def gdocs_comments(
 def gdocs_reply(
     doc: str = typer.Argument(..., help="Google Doc ID or URL"),
     comment_id: str = typer.Argument(..., help="comment ID (the \\[bracketed] id from `ko gdocs comments`)"),
-    text: str = typer.Argument(None, help="reply text (omit to read stdin)"),
+    text: str = typer.Argument(None, help="reply text (omit or '-' to read stdin)"),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Reply to a comment thread on a Doc (needs the read+write grant)."""
-    body = text if text is not None else sys.stdin.read()
+    _set_account(account)
+    body = sys.stdin.read() if (text is None or text == "-") else text
     r = gdrive_mod.reply_comment(doc, comment_id, body)
     typer.echo(f"replied to {comment_id} ({r['id']})", err=True)
 
@@ -1082,10 +1138,12 @@ def gdocs_shade_table(
     all_tables: bool = typer.Option(
         False, "--all-tables", help="apply to every table in the doc (e.g. shade all headers at once)"
     ),
+    account: str = _ACCOUNT_OPT,
 ) -> None:
     """Background-shade table rows/columns — the bit Markdown can't do. Defaults to the header row
     (row 0); `--cols -1` adds a totals column. `--all-tables` does every table at once (the common
     'shade all headers' shortcut). Re-run after a `push` (a fresh push has no shading)."""
+    _set_account(account)
     def _parse(s: str | None) -> list[int] | None:
         if not s:
             return None
@@ -1824,9 +1882,11 @@ def _drive_file_row(f: gdrive_mod.DriveFile) -> dict:
 @drive_app.command("ls")
 def drive_ls(
     folder: str = typer.Argument(..., help="Drive folder URL or id"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="JSON list instead of TSV"),
 ) -> None:
     """List every file under a folder, recursively. TSV: path, size, modified, id."""
+    _set_account(account)
     tree = gdrive_mod.walk(folder)
     for f in tree.unsupported:
         typer.echo(f"skipped {f.rel.as_posix()} ({f.mime.rsplit('.', 1)[-1]}: no export)", err=True)
@@ -1866,9 +1926,11 @@ def drive_pull(
     dest: Path = typer.Argument(None, help="local dir (default: ./<folder-name-slug>)"),
     dry_run: bool = typer.Option(False, "--dry-run", "-n", help="report only; download nothing"),
     force: bool = typer.Option(False, "--force", help="on a both-sides-changed file, Drive wins"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="JSON result instead of TSV"),
 ) -> None:
     """Sync a folder down (never deletes; Docs/Sheets/Slides arrive as docx/xlsx/pptx). Example: `ko drive pull <url> data/acme`, later `ko drive pull data/acme`."""
+    _set_account(account)
     folder, dest = _pull_target(target, dest)
     res = gdrive_mod.pull(folder, dest, dry_run=dry_run, force=force)
     rows = (
@@ -1916,9 +1978,11 @@ def drive_push(
     dry_run: bool = typer.Option(False, "--dry-run", "-n", help="show the plan; upload nothing"),
     force: bool = typer.Option(False, "--force", help="on conflicts, local wins (else nothing uploads)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required without a TTY)"),
+    account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="JSON result instead of TSV"),
 ) -> None:
     """Upload local changes: new files created, changed ones updated in place (same id + sharing); refuses both-sides-changed unless --force."""
+    _set_account(account)
     plan = gdrive_mod.push(src, folder, dry_run=True, force=force)
     rows, payload = _push_rows(plan)
     n = len(plan.created) + len(plan.updated)

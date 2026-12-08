@@ -276,6 +276,9 @@ table {
     border-collapse: collapse;
     margin: 1em 0;
     font-size: 8.5pt;
+}
+tr {
+    break-inside: avoid;
     page-break-inside: avoid;
 }
 th, td {
@@ -396,8 +399,19 @@ def _highlight_css() -> str:
 
 HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 H2_TAG_RE = re.compile(r"<h2>(.*?)</h2>", re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_INLINE_RE = re.compile(r"(\*\*|__|~~|`)")
 SLUG_NON_WORD_RE = re.compile(r"[^\w\s-]")
 SLUG_WS_RE = re.compile(r"[\s_-]+")
+
+
+def _plain_heading(text: str) -> str:
+    """Strip inline markdown markup from a heading for clean TOC text and matching slugs."""
+    text = _MD_LINK_RE.sub(r"\1", text)
+    text = _MD_INLINE_RE.sub("", text)
+    text = re.sub(r"(?<!\w)[*_](.+?)[*_](?!\w)", r"\1", text)
+    return text.strip()
 
 
 def _slugify(text: str) -> str:
@@ -419,7 +433,7 @@ def title_and_toc(md_text: str) -> tuple[str, list[tuple[str, str]]]:
         m = HEADING_RE.match(line)
         if not m:
             continue
-        level, text = len(m.group(1)), m.group(2).strip()
+        level, text = len(m.group(1)), _plain_heading(m.group(2).strip())
         if level == 1 and not title:
             title = text
         elif level == 2:
@@ -461,10 +475,10 @@ def render_html(md_text: str) -> str:
     md.use(footnote_plugin)
     html = md.render(md_text)
     # markdown-it-py has no heading-anchor plugin in its base, so a regex rewrite is
-    # cheaper than another dep. unescape() first: rendered HTML carries "&amp;", and
-    # slugifying that leaks the entity name into the anchor ("&" → "amp").
+    # cheaper than another dep. Strip tags + unescape() first so `<h2><strong>Fees</strong> &amp; Scope</h2>`
+    # produces the same slug (`fees-scope`) as the TOC entry.
     return H2_TAG_RE.sub(
-        lambda m: f'<h2 id="{_slugify(html_lib.unescape(m.group(1)))}">{m.group(1)}</h2>',
+        lambda m: f'<h2 id="{_slugify(html_lib.unescape(_HTML_TAG_RE.sub("", m.group(1))))}">{m.group(1)}</h2>',
         html,
     )
 
@@ -473,7 +487,7 @@ def _render_toc(toc: list[tuple[str, str]]) -> str:
     """Contents entries with explicit "N. " prefixes matching the CSS counter on the
     body's h2s. The list's own bullets are hidden so the numbers don't double up."""
     items = "\n".join(
-        f'<li><a href="#{slug}">{n}. {text}</a></li>' for n, (slug, text) in enumerate(toc, 1)
+        f'<li><a href="#{slug}">{n}. {html_lib.escape(text)}</a></li>' for n, (slug, text) in enumerate(toc, 1)
     )
     return f'<nav class="toc"><h2>Contents</h2><ol>\n{items}\n</ol></nav>'
 
@@ -626,6 +640,10 @@ def build_html(
     )
 
 
+# Whether the last `render()` call resolved to a style that displays the brand (checked by CLI).
+last_shows_brand: bool = True
+
+
 def render(
     input_path: Path,
     out: Path | None = None,
@@ -636,15 +654,18 @@ def render(
 ) -> tuple[Path, dict]:
     """Render a markdown file to PDF. Returns (path written, the brand actually used) —
     the caller needs the brand to warn when it never resolved past the placeholder."""
-    # Recognised keys: title, date and author (into the PDF's own metadata) and style.
+    global last_shows_brand
+    # Recognised keys: title, date, author, style, brand.
     front, md_text = frontmatter.split(input_path.read_text(), input_path.name)
     resolved = resolve_style(style or front.get("style"))
     # The one per-run override that earns a flag: the `report` look is also how internal
     # docs are rendered, minus the letterhead they shouldn't carry.
     if letterhead is not None:
         resolved = replace(resolved, letterhead=letterhead)
+    last_shows_brand = resolved.shows_brand
 
-    brand = load_brand(brand_file)
+    eff_brand = brand_file if brand_file is not None else front.get("brand")
+    brand = load_brand(eff_brand)
     h1_title, _ = title_and_toc(md_text)
     html = build_html(
         md_text,

@@ -131,6 +131,7 @@ def search(
     n: int = DEFAULT_MAX_RESULTS,
     include_domains: list[str] | None = None,
     exclude_domains: list[str] | None = None,
+    since_days: int | None = None,
     since_months: int | None = None,
     start_published_date: str | None = None,
     end_published_date: str | None = None,
@@ -178,7 +179,10 @@ def search(
         kwargs["category"] = category
     if objective:
         kwargs["objective"] = objective
-    if start_published_date is None and since_months is not None:
+    if start_published_date is None and since_days is not None:
+        start = datetime.now(UTC) - timedelta(days=since_days)
+        start_published_date = start.strftime("%Y-%m-%d")
+    elif start_published_date is None and since_months is not None:
         start = datetime.now(UTC) - timedelta(days=30 * since_months)
         start_published_date = start.strftime("%Y-%m-%d")
     if start_published_date:

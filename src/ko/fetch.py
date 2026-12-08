@@ -127,6 +127,10 @@ _GH_RELEASE_RE = re.compile(
     r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+)/releases(?:/tag/([^/\s?#]+))?/?(?:[?#].*)?$",
     re.IGNORECASE,
 )
+_GH_ISSUE_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+)/(issues|pull)/(\d+)/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
 _GH_RESERVED = frozenset({
     "about", "collections", "enterprise", "explore", "features", "issues", "login",
     "marketplace", "new", "notifications", "orgs", "pricing", "pulls", "search",
@@ -210,7 +214,7 @@ def _reddit_mirrors(url: str) -> list[str] | None:
         return None
     if u.host.lower() not in _REDDIT_HOSTS:
         return None
-    if "s" in u.path.strip("/").split("/"):  # /r/<sub>/s/<code> share link
+    if re.match(r"^/r/[^/]+/s/", u.path, re.IGNORECASE):  # /r/<sub>/s/<code> share link
         return None
     return [str(u.copy_with(host=h)) for h in _reddit_mirror_hosts()]
 
@@ -772,6 +776,57 @@ def _fetch_github(url: str) -> Fetched | None:
             title=f"{owner}/{repo} releases",
         )
 
+    if m := _GH_ISSUE_RE.match(url):
+        owner, repo, kind, num = m.groups()
+        if owner.lower() in _GH_RESERVED:
+            return None
+        try:
+            ir = httpx.get(
+                f"https://api.github.com/repos/{owner}/{repo}/issues/{num}",
+                headers=gh_headers,
+                timeout=20,
+                follow_redirects=True,
+            )
+            if ir.status_code != 200:
+                return None
+            issue = ir.json()
+            cr = httpx.get(
+                f"https://api.github.com/repos/{owner}/{repo}/issues/{num}/comments?per_page=30",
+                headers=gh_headers,
+                timeout=20,
+                follow_redirects=True,
+            )
+            comments = cr.json() if cr.status_code == 200 else []
+        except (httpx.HTTPError, ValueError):
+            return None
+        title = (issue.get("title") or "").strip()
+        state = issue.get("state") or ""
+        author = (issue.get("user") or {}).get("login") or "?"
+        created = (issue.get("created_at") or "")[:10]
+        labels = ", ".join(lbl.get("name", "") for lbl in (issue.get("labels") or []) if lbl.get("name"))
+        label_part = f" · [{labels}]" if labels else ""
+        kind_label = "PR" if kind.lower() == "pull" or "pull_request" in issue else "Issue"
+        blocks = [
+            f"# {kind_label} #{num}: {title}",
+            f"{owner}/{repo} · {state} · @{author} · {created}{label_part}",
+        ]
+        if body := (issue.get("body") or "").strip():
+            blocks.append(body)
+        if isinstance(comments, list) and comments:
+            blocks.append("## Comments")
+            for c in comments:
+                cu = (c.get("user") or {}).get("login") or "?"
+                cd = (c.get("created_at") or "")[:10]
+                cb = (c.get("body") or "").strip()
+                if cb:
+                    blocks.append(f"**@{cu}** ({cd}):\n\n{cb}")
+        return Fetched(
+            text="\n\n".join(blocks),
+            source="github",
+            note=f"github {kind.lower()} {owner}/{repo}#{num}",
+            title=f"{owner}/{repo}#{num}: {title}",
+        )
+
     if m := _GH_REPO_RE.match(url):
         owner, repo = m.groups()
         if owner.lower() in _GH_RESERVED:
@@ -890,16 +945,28 @@ def _fetch(
             except Exception:
                 pass  # OA copy bot-blocked or dead → fall through to the landing page
 
+    reddit_oauth_err: str | None = None
+    if not _live_only:
+        from . import reddit as reddit_mod
+
+        if reddit_mod.parse_thread_url(url) and reddit_mod.is_configured():
+            try:
+                t = reddit_mod.thread(url)
+                return Fetched(
+                    text=reddit_mod.render_thread_md(t),
+                    source="reddit",
+                    note=f"reddit oauth r/{t.post.subreddit}/{t.post.id}",
+                    title=t.post.title,
+                )
+            except reddit_mod.RedditError as e:
+                if e.code == "not_found":
+                    raise FetchError(e.msg, "not_found") from None
+                reddit_oauth_err = e.msg
+
     if not _live_only and (mirrors := _reddit_mirrors(url)):
-        # Why mirrors (field-verified 2026-08-31, don't re-test): direct fetch → blocked,
-        # .json on www/api.reddit → 403 block page with AND without the BROWSER bundle +
-        # a spoofed Chrome UA (this wall is endpoint/IP-shaped, not header-shaped),
-        # old.reddit → 302 login wall (reason=lor2 — a logged-out rate limit), headless
-        # browser → JS network-security challenge, Exa contents → empty (and Exa doesn't
-        # index reddit.com at all — an unfiltered Exa search is how mirrors surfaced),
-        # pullpush.io → 200 but zero data, r.jina.ai free → empty shell. Durable path if
-        # the ladder ever dies for good: Reddit's OAuth API — the app "kotools" is
-        # registered (developers.reddit.com/apps/kotools, 2026-08-31).
+        # When REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET are set, the OAuth path above handles
+        # threads directly with full comment trees. Without creds (or if OAuth hiccups), fall
+        # through to the mirror ladder + Wayback of the original URL.
         for mirror in mirrors:
             try:
                 resp = httpx.get(mirror, headers=BROWSER, timeout=30, follow_redirects=True)
@@ -911,7 +978,7 @@ def _fetch(
                 try:
                     _reddit_check(resp.text, url)
                 except _WrongSubreddit as e:
-                    raise RuntimeError(f"{url}: {e}") from None
+                    raise FetchError(f"{url}: {e}", "not_found") from None
                 except LookupError:
                     continue
                 return Fetched(text=text, source="reddit-mirror", note=f"reddit → {mirror}")
@@ -923,9 +990,13 @@ def _fetch(
             r.note = f"all reddit mirrors empty → {r.note or 'wayback'}"
             return r
         except Exception as e:
-            raise RuntimeError(
+            extra = f" (OAuth also failed: {reddit_oauth_err})" if reddit_oauth_err else (
+                " — set REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET for official OAuth"
+            )
+            raise FetchError(
                 f"all reddit mirrors returned no content ({', '.join(_reddit_mirror_hosts())}), "
-                f"and Wayback has no capture of {url} — try Reddit's official OAuth API"
+                f"and Wayback has no capture of {url}{extra}",
+                "blocked",
             ) from e
 
     if wiki_ref := _wikipedia_ref(url):

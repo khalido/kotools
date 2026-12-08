@@ -38,6 +38,7 @@ from .cli_web import (  # needed by main()'s bare-arg dispatcher
     hn_app,
     pkg_app,
     polymarket_app,
+    reddit_app,
     x_app,
     yt_app,
 )
@@ -489,6 +490,16 @@ def _route(args: list[str]) -> list[str]:
         j, saw_ddash = _first_pos(args, 1, frozenset())
         if j < len(args) and (saw_ddash or args[j] not in pkg_known):
             args.insert(1, "info")
+    elif args[0] == "reddit":
+        if args[1:] and args[1] in ("--help", "-h"):
+            return args
+        r_known = {c.name for c in reddit_app.registered_commands}
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-r", "--sub", "--sort", "-d", "--days", "-m", "--months", "-n", "--n", "--depth"}))
+        if j < len(args) and (saw_ddash or args[j] not in r_known):
+            from . import reddit as reddit_mod
+
+            subcmd = "thread" if reddit_mod.parse_thread_url(args[j]) else "search"
+            args.insert(1, subcmd)
     return args
 
 

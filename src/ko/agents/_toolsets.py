@@ -89,7 +89,7 @@ def exa_search(
         objective: Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them.
         n: how many results (default 5).
         category: focus Exa's index; 'research paper' is the scholarly index.
-        include_domains: only these domains, e.g. ['.edu'] or ['reddit.com']; not with exclude_domains.
+        include_domains: only these domains, e.g. ['.edu'] or ['github.com']; not with exclude_domains. (Exa does not index reddit.com — use reddit_search for Reddit.)
         exclude_domains: never these domains; not with include_domains (passing both is an error).
         since_months: only pages published in the last N months (shortcut for start_published_date).
         start_published_date: earliest publish date, YYYY-MM-DD; overrides since_months.
@@ -137,6 +137,27 @@ def fetch_url(url: str) -> str:
             return f"Not read: {e.facts} That spend needs KO's OK; say so in your answer."
 
     return _try("fetch_url", read)
+
+
+@web.tool_plain
+def reddit_search(
+    query: str,
+    sub: str | None = None,
+    sort: str = "relevance",
+    days: int | None = None,
+    months: int | None = None,
+    n: int = 10,
+) -> list[dict] | dict:
+    """Search Reddit posts via official app-only OAuth (Exa does not index reddit.com).
+    Returns title, subreddit, score, comments, date, and URL; pass a URL to fetch_url to read the thread."""
+    from dataclasses import asdict
+
+    from ko import reddit as reddit_mod
+
+    return _try(
+        "reddit_search",
+        lambda: [asdict(p) for p in reddit_mod.search(query, sub=sub, sort=sort, days=days, months=months, n=n)],
+    )
 
 
 # --- papers ---
@@ -450,7 +471,7 @@ def glob(pattern: str, path: str = ".") -> str:
 ai_models = FunctionToolset(
     instructions="For a question about an AI model (a release, its price, speed, or reception), "
     "call model_info first: it resolves the newest version and gives facts, hosts and HN threads; "
-    "then dig with hn_discussion, papers/hf, and exa_search (include_domains=['reddit.com'] for "
+    "then dig with hn_discussion, papers/hf, and reddit_search or exa_search for "
     "hands-on reports)."
 )
 

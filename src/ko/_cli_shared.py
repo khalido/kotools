@@ -171,12 +171,13 @@ def _die(
 
 
 def _write_doc(text: str, out: Path | None) -> None:
-    """Print `text`, or write it to `out` (parents created) with a size note on stderr."""
+    """Print `text`, or write it to `out` (parents created), printing the path on stdout and size on stderr."""
     if out is None:
         typer.echo(text)
     else:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text)
+        typer.echo(out)
         typer.echo(f"Wrote {len(text):,} chars to {out}", err=True)
 
 

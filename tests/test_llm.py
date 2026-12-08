@@ -693,7 +693,7 @@ def test_model_match_is_fuzzy_and_newest_first():
 
 
 def test_models_info_compare_reports_a_miss_and_keeps_the_rest(monkeypatch):
-    def fake_info(q, years=1, threads=3):
+    def fake_info(q, years=1, threads=3, refresh=False):
         if q == "nope":
             raise LookupError("no gateway model matches 'nope'")
         host = models.Host("baseten", 0.1, 0.3, 250.0, 300.0, "fp8", 99.9)
@@ -867,6 +867,13 @@ def test_cli_decide_each(monkeypatch):
     r = runner.invoke(app, ["decide", "q", "--choice", "read,archive", "--each", "--json"], input=rows)
     out = json.loads(r.stdout)
     assert out[0]["decision"]["probabilities"]["read"] == 0.88 and out[1] == {"row": {"id": 7}, "error": "down"}
+
+    # When rows carry a `url`, TSV appends a URL column so winners pipe into `ko fetch`/`ko sum`
+    url_rows = '[{"title": "Story", "url": "https://example.com/1"}, {"title": "No link"}]'
+    ru = runner.invoke(app, ["decide", "q", "--choice", "read,archive", "--each"], input=url_rows)
+    assert ru.exit_code == 0
+    assert ru.stdout.splitlines() == ["read\t0.88\tStory\thttps://example.com/1", "error\t-\tNo link\t"]
+    assert len(llm._row_text({"body": "x" * 5000})) == llm._EACH_ROW_MAX_CHARS
 
 
 def test_cli_decide_each_refuses_non_arrays_and_big_batches(monkeypatch):
