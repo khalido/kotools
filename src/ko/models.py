@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from ko import config, telemetry
 from ko.dirs import write_atomic
@@ -182,9 +182,19 @@ def _gateway_model(name: str) -> Model:
         a `file` part (a YouTube link included, Gemini watches it; tested 2026-11-04). Overrides a
         private method: re-check on pydantic-ai upgrades (`ko yt -s` is the test)."""
 
+        # Audio: Chat Completions' `input_audio` takes only WAV/MP3, and the gateway rejects it for
+        # Gemini ("Invalid input"); a `file` part with a data URI works for any format, a WhatsApp
+        # OGG voice note included (tested 2026-12-09, gemini-3.8-flash). `ko wa get -t` is the test.
+        _supported_media_types: ClassVar[dict] = {}
+
         async def _map_video_url_item(self, item):
             media = item.media_type if item.media_type.startswith("video/") else "video/mp4"
             return {"type": "file", "file": {"file_data": item.url, "media_type": media}}
+
+        async def _map_binary_content_item(self, item):
+            if item.is_audio:
+                return {"type": "file", "file": {"file_data": item.data_uri, "filename": item.identifier}}
+            return await super()._map_binary_content_item(item)
 
     return GatewayChatModel(name, provider=VercelProvider(api_key=key), settings=settings or None)
 

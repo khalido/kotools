@@ -88,6 +88,9 @@ Design notes
   e.g. "list of known sheet IDs". Tools are for actions with arguments.
 - Every @mcp.tool docstring becomes the tool description agents see. Make it
   a useful first sentence, same discipline as Typer `help=`.
+- Command allowlist: register a tool only when `config.command_enabled(<command>)`
+  is true for the ko command it mirrors (`[commands] only` in config.toml), the
+  same rule the CLI and `ko ai` (`agents/_toolsets.gated`) follow.
 
 Deploy to Railway (future)
 --------------------------

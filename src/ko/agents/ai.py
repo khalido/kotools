@@ -30,7 +30,16 @@ from ko import config, dirs, models
 from ko.agents import _shared
 from ko.agents._files import refs_overview_head
 from ko.agents._memory import instructions_block, memory_toolset
-from ko.agents._toolsets import ai_models, files, news, packages, papers, tmdb, web
+from ko.agents._toolsets import (
+    ai_models,
+    files,
+    gated,
+    news,
+    packages,
+    papers,
+    tmdb,
+    web,
+)
 
 _MODEL = config.setting("KO_AGENT_MODEL", "agents", "model", models.model_for("basic"))  # KO 2026-10-27: cheap by default; -m for hard ones
 
@@ -128,7 +137,7 @@ agent = Agent(
         "read on with read_tool_result only for the part you need. Maintain your memory per its rules; say you saved "
         "something only after the tool call that saved it returned."
     ),
-    toolsets=[web, papers, news, ai_models, packages, tmdb, files, memory_toolset("ai")],
+    toolsets=[*map(gated, [web, papers, news, ai_models, packages, tmdb]), files, memory_toolset("ai")],
 )
 
 

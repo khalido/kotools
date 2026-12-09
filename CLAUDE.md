@@ -33,6 +33,7 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `gmail ...` | thread-first read + attachments + drafts; replies go to a thread (send opt-in, gated) |
 | `contacts <query>\|ls` | Google Contacts search and list (`--other` for emailed-but-unsaved; People API, read-only; no caching/LLM) |
 | `nb ls\|show\|new\|add\|rename` (`notebook`) | Gemini Notebook: list/show/create/rename notebooks and add URLs, files (≤200 MiB), or stdin (`--fetch` for walled pages); personal Gmail only |
+| `wa [chat]\|read\|search\|get\|send\|sync` (`whatsapp`) | WhatsApp via wacli (ko is a linked device): recent chats, a chat or one sender's messages, full-text search, download a file (`-t` transcribes a voice note to English), send (opt-in, confirmed), `me` messages KO (no gate); reads wacli's local archive, syncing first when over 15 min old |
 | `yt <url>\|info\|channel` | transcript (free, cached); `-s` Gemini watches + writes up (cached); batch `info` with transcript excerpt; `channel --since`, Shorts out unless `--shorts` (`GOOGLE_CLOUD_API_KEY`) |
 | `polymarket [keywords]\|top\|search\|tags\|topic\|show` (`odds`) | prediction-market odds, global Polymarket public API (no key); bare = trading now, words = search; `topic australia elections` = every event with all tags |
 | `hn` / `hf` / `papers` | HN · HF papers · OpenAlex literature scouting |

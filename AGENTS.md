@@ -6,6 +6,8 @@
 
 Run `ko doctor`. It reports, per tool, which keys and binaries it needs and whether they're present. If a command fails on auth or a missing key, `ko doctor` says why.
 
+A box may enable only some commands (`[commands] only` in config.toml): `ko --help` lists exactly what exists here, and `ko doctor` names the allowlist.
+
 ## Output contract
 
 - **stdout is data; stderr is everything else.** Errors, notes and "no results" messages go to stderr, so stdout pipes into `jq`, `cut` or `awk` clean.
@@ -50,6 +52,7 @@ List commands take `-n` or `--n` to bound output (default around 10); both spell
 - `ko tt` (alias `ko todo`) → `ko tt lists`; `ko tt <name>` → `ko tt items <name>`. Anything that isn't `lists`, `items`, `add`, `done` or `search` is a list name.
 - `ko <group> help` → `ko <group> --help`, at group level including nested groups (`ko help`, `ko exa help`, `ko gmail draft help`). After a leaf command `help` is an ordinary argument: `ko hn search help` searches for "help". `--help` works at every level.
 - `ko publish [dir]` → `ko publish up [dir]`. Anything after `publish` that isn't a publish subcommand is a folder or a flag for `up`.
+- `ko wa` → `ko wa chats`; `ko wa <chat>` and `ko wa --from <name>` → `ko wa read …`. Anything that isn't `chats`, `read`, `search`, `get`, `send`, `me` or `sync` is a chat name. `ko wa me "<text>"` messages KO (no send gate); bare `ko wa me` reads that chat for replies.
 - `ko contacts <query>` → `ko contacts search <query>`. Anything after `contacts` (skipping `-a`/`--account`) that isn't `ls` or `search` is a search query.
 - `ko notebook ...` ≡ `ko nb ...` (Gemini Notebook).
 - `ko models <name>...` → `ko models info <name>...` (bare `ko models [--json]` lists all hosted models; open-weight HF repos are `ko hf models`).

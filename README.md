@@ -124,6 +124,17 @@ Three XDG-style dirs, one job each (same pattern as `gh` and `opencode`; identic
 
 Override each with `KO_CONFIG_DIR`, `KO_STATE_DIR`, `KO_CACHE_DIR`. `ko doctor` prints all three, every effective setting and where it resolved from (env, settings, config, default), and warns if `config.toml` is malformed.
 
+### Fewer commands on a box
+
+To give a machine (and the agents on it) only some commands, list them in `config.toml`:
+
+```toml
+[commands]
+only = ["hn", "hf", "arxiv", "papers", "fetch", "sum", "yt", "pkg"]
+```
+
+Everything else is never registered: it's absent from `ko --help` and fails as an unknown command, and `ko ai` gets only the matching tools. `doctor` and `logs` always stay, so the box can still report its setup and failures. Hidden aliases follow their command (`fetch` brings `webfetch`). A name that isn't a command, or an alias listed instead of its command, stops every run with an error. `only = []` leaves just `doctor` and `logs`; no `[commands]` section means all commands. It's for focus, not security: a box that shouldn't reach Google simply has no Google token.
+
 ## Google setup (one-off)
 
 `ko gsheets`, `gdocs`, `drive`, `cal` and `gmail` run as you, against your Google accounts (OAuth user flow). One token per account covers all five, read and write; reads use read-only scopes. Service accounts are supported for automation (below).

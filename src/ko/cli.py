@@ -12,6 +12,8 @@ from . import (  # noqa: F401  — triggers sub-app self-registration
     cli_doctor,
     cli_google,
     cli_web,
+    config,
+    dirs,
 )
 from ._cli_shared import (  # noqa: F401 — re-exported for tests
     PANEL_META,
@@ -28,6 +30,7 @@ from .cli_ai import (  # needed by main()'s bare-arg dispatcher
     models_app,
     publish_app,
     tt_app,
+    wa_app,
 )
 
 # Re-export group-local helpers that tests import via ko.cli
@@ -305,6 +308,41 @@ def logs_cmd(
         typer.echo(f"{mark} {ts}  {what:48}  " + "  ".join(p for p in parts if p))
 
 
+def _prune_commands(root: typer.Typer, allow: frozenset[str] | None) -> None:
+    """Drop every top-level command/group not in `allow` (None = keep all), in place.
+
+    A hidden alias follows its command: entries sharing a callback (commands) or a sub-app
+    (groups) count as one, so `only = ["fetch"]` keeps `webfetch` too. Raises ConfigError for a
+    name that matches nothing, and for an alias in place of its command (`odds` for
+    `polymarket`): config.command_enabled() sees only the listed names, so `ko ai` and doctor
+    would disagree with the CLI."""
+    if allow is None:
+        return
+
+    def name(info) -> str:
+        return info.name or info.callback.__name__.replace("_", "-")  # Typer's default name
+
+    def target(info) -> int:
+        return id(getattr(info, "typer_instance", None) or info.callback)
+
+    entries = [*root.registered_commands, *root.registered_groups]
+    known = {name(e) for e in entries}
+    where = f"[commands] only in {dirs.config_dir() / 'config.toml'}"
+    if unknown := sorted(allow - known - config.ALWAYS_ON):
+        raise config.ConfigError(f"{where}: unknown command(s) {', '.join(unknown)}. Valid: {', '.join(sorted(known))}")
+    canonical = {target(e): name(e) for e in entries if not e.hidden}
+    if aliases := sorted(
+        f"{name(e)} → {canonical[target(e)]}"
+        for e in entries
+        if e.hidden and name(e) in allow and target(e) in canonical
+    ):
+        raise config.ConfigError(f"{where}: list the command, not its alias: {', '.join(aliases)}")
+    kept = {target(e) for e in entries if name(e) in allow}
+    root.registered_commands[:] = [c for c in root.registered_commands if target(c) in kept]
+    root.registered_groups[:] = [g for g in root.registered_groups if target(g) in kept]
+    _group_paths.cache_clear()
+
+
 def _cmd_label(args: list[str]) -> str:
     """The command label for logging and grouping: the group/command + a *validated* subcommand
     only, so an arg value never becomes the label — `ko exa search rust` is `exa search`. (The
@@ -421,6 +459,19 @@ def _route(args: list[str]) -> list[str]:
         # but leave subcommands and `--help` to the group.
         if not args[1:] or (args[1] not in pub_known and args[1] not in ("--help", "-h")):
             args.insert(1, "up")
+    elif args[0] in ("wa", "whatsapp"):
+        # bare `ko wa` -> `chats`; `ko wa <chat>` / `ko wa --from <name>` -> `read`; subcommands pass
+        if "--help" in args[1:] or "-h" in args[1:]:
+            return args
+        wa_known = {c.name for c in wa_app.registered_commands}
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "-s", "--since", "-f", "--from"}))
+        if j >= len(args):
+            if not any(a in ("-s", "--since", "-f", "--from") for a in args[1:]):
+                args.insert(1, "chats")
+            else:
+                args.insert(1, "read")
+        elif saw_ddash or args[j] not in wa_known:
+            args.insert(1, "read")
     elif args[0] == "contacts":
         c_known = {c.name for c in contacts_app.registered_commands}
         if "--help" in args[1:] or "-h" in args[1:]:
@@ -546,8 +597,15 @@ def main() -> None:
     import sys
     import time
 
-    from . import config, google_auth
+    from . import google_auth
 
+    try:  # before _route: it reads the registry, and a pruned command must look unknown there too
+        _prune_commands(app, config.commands_only())
+    except config.ConfigError as e:
+        try:
+            _die_from(e, as_json="--json" in sys.argv)
+        except typer.Exit as x:
+            raise SystemExit(x.exit_code) from None
     sys.argv[1:] = _route(sys.argv[1:])
     if os.environ.get("_KO_COMPLETE"):  # shell-completion run — never log it
         app()

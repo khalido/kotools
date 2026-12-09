@@ -2,6 +2,25 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-09 — `ko wa`: WhatsApp via wacli
+
+- **Why:** agents in project repos (Everx, MES) need the project's WhatsApp group and people: read what Abid sent, fetch the file, hear Umair's voice note, and a channel to message KO.
+- **wacli, not the Mac app's DB, not neonize.** The Mac app's `ChatStorage.sqlite` sits behind Full Disk Access, which is per app and would open all of Group Containers to the terminal. neonize (Python over whatsmeow) stores only the session, `connect()` never returns, one maintainer. wacli (Go, MIT, whatsmeow) already syncs to SQLite with FTS5, resolves names and @lid senders, and has a JSON contract. ko shells out to `wacli --json`, reads with `--read-only`.
+- **CLI, not wacli.db.** A wacli read takes 65 ms, and wacli says its schema can change between releases. Revisit only for a cross-chat digest.
+- **wacli never syncs on its own.** Reads answer from the archive (`scope: local_archive`). ko syncs first when wacli's `last_sync_at` is over 15 min old (~8 s with `--idle-exit 2s`), never while a `sync --follow` holds the lock; a failed sync reads the archive with a note. No ko state: wacli's timestamp is the one source.
+- **Send:** a bare `wacli send` acks the offline backlog without storing it (wacli #580, open), so ko syncs first unless a follow process runs. `send` is gated like gmail (`[whatsapp] allow_send`, confirm). `me` (KO's own chat) has no gate: it can only reach KO. Notes to self don't notify on the phone.
+- **Names:** wacli's `--chat` wants an exact name; ko matches part of the name and passes the JID, listing matches rather than guessing. A local `04…` number is +61.
+- **Transcription:** pydantic-ai's Chat Completions maps audio to `input_audio` (WAV/MP3 only), which the gateway rejects for Gemini. `GatewayChatModel` now sends audio as a `file` part: OGG voice notes work, `ko llm -f x.oga` too. Gemini 3.8 Flash, one prompt (transcribe; Urdu → English; light cleanup): ~10 s, ~$0.005 a note, cached as `<file>.txt`. MAI/Scribe need the gateway's AI-SDK transcription endpoint.
+
+## 2026-12-09 — `[commands] only`: a box gets just some commands
+
+- **Why:** the family kiosk Pi runs chota-bot, whose agent calls a few read-only commands (`hn`, `hf`, `fetch`, `sum`…). Listing Gmail, Drive or TickTick there only confuses it. Focus, not security: the Pi has no Google token, and chota's wrapper has its own allowlist.
+- **Owner:** `config.command_enabled(name)` (with `commands_only()`), read by the CLI, `ko ai`'s toolsets and `ko doctor`; the MCP sketch states the same rule.
+- **Prune after registration:** ~60 commands self-register across four `cli_*` modules. Gating each call site would spread the rule; one filter over the root registry at the top of `main()` (before `_route`, which reads it) keeps it in one place. The modules still import, which is cheap: their SDKs load lazily.
+- **Aliases** follow their command by identity (same callback or sub-app), so there's no alias table. Listing an alias instead of its command is an error, because `command_enabled` sees only listed names and `ko ai`/doctor would disagree with the CLI. `movie` is its own function, so `tv` doesn't bring it.
+- **Always on: `doctor` and `logs` only.** They're how a box explains its setup and its failures. Not `models`, `usage` or `billing`: they'd be more for the agent to see, and they aren't needed for that.
+- **Unknown name = error on every run**, naming the valid commands, not a silent skip. `only = []` leaves doctor and logs.
+
 ## 2026-11-18 — Gmail inline images: 800px cap, Markdown `draft show`
 
 - **Why:** the Everx release email carried six 1,400–2,500px images at full width. Then the sent copy turned out to hold no images at all: KO edited the text in Gmail's editor, and the Sent message (18.9 KB) linked each image to a mail.google.com `view=fimg` URL that only KO's login opens. So recipients most likely saw broken images. The ko-built draft had all six as `cid:` parts. The editor is the likely cause; not proven.

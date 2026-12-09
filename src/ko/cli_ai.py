@@ -1976,3 +1976,217 @@ def brief_cmd(
     typer.echo(result)
     if llm_mod.last_cost:
         typer.echo(llm_mod.last_cost.note, err=True)
+
+
+# --- wa: WhatsApp via wacli (ko is a linked device) ---
+
+wa_mod = lazy("whatsapp")
+
+wa_app = _NetTyper(
+    help=(
+        "WhatsApp via wacli (a linked device; `wacli auth` once). Bare `ko wa` lists recent chats; "
+        "`ko wa <chat>` reads one; also search, get (a file; -t transcribes), send, me (message KO), "
+        "sync. Reads wacli's local archive, syncing first (~8s) when it's over 15 min old "
+        "(`\\[whatsapp] sync_after`); "
+        "`ko wa sync` for the very latest. Anything else (reactions, polls, groups, edits): `wacli --help`."
+    ),
+)
+app.add_typer(
+    wa_app,
+    name="wa",
+    short_help="WhatsApp: chats, read, search, get files, send (via wacli).",
+    rich_help_panel=PANEL_EVERYDAY,
+)
+app.add_typer(wa_app, name="whatsapp", hidden=True)
+
+_WA_JSON = typer.Option(False, "--json", help="JSON instead of text")
+_WA_SINCE = typer.Option(None, "--since", "-s", help="only newer than this: 24h, 7d, 2w or YYYY-MM-DD")
+_WA_FROM = typer.Option(None, "--from", "-f", help="sender: part of a contact name, or a phone number")
+
+
+def _wa_note() -> None:
+    """Sync first if the archive is stale (no running `sync --follow`); any note to stderr."""
+    note = wa_mod.freshen()
+    if note:
+        typer.echo(note, err=True)
+
+
+def _wa_line(m, *, chat: bool) -> str:
+    """One message as a transcript line; media lines end with the `ko wa get` that fetches it."""
+    who = f"{m.chat} · {m.sender}" if chat and m.chat != m.sender else m.sender
+    body = m.text.replace("\n", "\n    ")
+    if m.reaction:
+        body = f"reacted {m.reaction}"
+    if m.reply_to:
+        body = f"↩ “{m.reply_to}” {body}"
+    if m.media:
+        what = " ".join(x for x in (m.media, m.filename) if x)
+        flag = " -t" if m.media == "audio" else ""  # voice notes: transcribe straight away
+        body = f"{body} [{what} → ko wa get {m.chat_jid} {m.id}{flag}]".strip()
+    fwd = " (fwd)" if m.forwarded else ""
+    return f"{m.when}  {who}{fwd}: {body}"
+
+
+@wa_app.command("chats")
+def wa_chats(
+    query: str = typer.Argument(None, help="part of a chat name"),
+    n: int = typer.Option(20, "-n", help="how many chats"),
+    unread: bool = typer.Option(False, "--unread", "-u", help="unread chats only"),
+    as_json: bool = _WA_JSON,
+) -> None:
+    """Recent chats, pinned first (TSV: last message, unread count, kind, name). Bare `ko wa` runs this."""
+    _wa_note()
+    found = wa_mod.chats(n=n, query=query, unread=unread)
+    if not found:
+        _no_results("no chats", as_json)
+    if as_json:
+        _emit_json(found)
+        return
+    for c in found:
+        kind = f"{c.kind} pinned" if c.pinned else c.kind
+        typer.echo(f"{c.last}\t{c.unread or ''}\t{kind}\t{_tsv_cell(c.name)}")
+
+
+@wa_app.command("read")
+def wa_read(
+    chat: str = typer.Argument(None, help="part of a chat name, a phone number or JID; omit with --from for all chats"),
+    n: int = typer.Option(30, "-n", help="how many messages (the latest)"),
+    since: str = _WA_SINCE,
+    sender: str = _WA_FROM,
+    as_json: bool = _WA_JSON,
+) -> None:
+    """A chat's latest messages, oldest first; `ko wa <chat>` is a shortcut, `ko wa --from <name>`
+    reads what one person sent across chats. WhatsApp's own protocol rows are left out."""
+    _wa_note()
+    msgs = wa_mod.read(chat, n=n, since=since, sender=sender)
+    if not msgs:
+        _no_results("no messages", as_json)
+    if as_json:
+        _emit_json(msgs)
+        return
+    for m in msgs:
+        typer.echo(_wa_line(m, chat=chat is None))
+    if len(msgs) == n:
+        typer.echo(f"(the latest {n}; -n for more)", err=True)
+
+
+@wa_app.command("search")
+def wa_search(
+    query: list[str] = typer.Argument(..., help="words to find (full-text)"),
+    chat: str = typer.Option(None, "--chat", "-c", help="only this chat (part of its name)"),
+    sender: str = _WA_FROM,
+    n: int = typer.Option(20, "-n", help="max results"),
+    since: str = _WA_SINCE,
+    as_json: bool = _WA_JSON,
+) -> None:
+    """Search messages across chats, newest first."""
+    _wa_note()
+    msgs = wa_mod.search(" ".join(query), chat=chat, n=n, since=since, sender=sender)
+    if not msgs:
+        _no_results("no matches", as_json)
+    if as_json:
+        _emit_json(msgs)
+        return
+    for m in msgs:
+        typer.echo(_wa_line(m, chat=True))
+
+
+@wa_app.command("get")
+def wa_get(
+    chat: str = typer.Argument(..., help="the chat (JID as printed by read/search, or part of its name)"),
+    msg_id: str = typer.Argument(..., help="message id"),
+    output: str = typer.Option(None, "--output", "-o", help="file or folder (default: ko's cache, wa/)"),
+    transcribe: bool = typer.Option(False, "--transcribe", "-t", help="voice note → English text (Urdu translated; cached)"),
+    as_json: bool = _WA_JSON,
+) -> None:
+    """Download a message's file or photo; prints its local path. Read/search lines show the command."""
+    path = wa_mod.download(chat, msg_id, output)
+    if transcribe:
+        text = wa_mod.transcribe(path)
+        if llm_mod.last_cost:
+            typer.echo(llm_mod.last_cost.note, err=True)
+        if as_json:
+            _emit_json({"path": path, "text": text})
+            return
+        typer.echo(f"{path}", err=True)
+        typer.echo(text)
+        return
+    if as_json:
+        _emit_json({"path": path})
+        return
+    typer.echo(path)
+
+
+@wa_app.command("send")
+def wa_send(
+    to: str = typer.Argument(..., help="chat: part of its name, a phone number or JID"),
+    text: str = typer.Argument("", help="message text, or the caption with --file; `-` reads stdin"),
+    file: Path = typer.Option(None, "--file", help="send a picture, video or document", exists=True, dir_okay=False),
+    reply_to: str = typer.Option(None, "--reply-to", help="message id to quote"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required when not a TTY)"),
+    as_json: bool = _WA_JSON,
+) -> None:
+    """Send a text or a file. OPT-IN: refuses unless `\\[whatsapp] allow_send = true` in config.toml
+    or KO_WA_SEND=1; confirms first, showing the resolved chat.
+
+    Formatting: *bold*  _italic_  ~strike~  `code`  ```block```
+    Line starts: `- ` bullet, `1. ` numbered, `> ` quote
+    Picture: `ko wa send <chat> "caption" --file pic.jpg`"""
+    wa_mod.require_send()  # before resolving, so a disabled send fails fast
+    if text == "-":
+        text = sys.stdin.read()
+    target = wa_mod.resolve_chat(to)
+    label = f"{target.name} ({target.jid})" if hasattr(target, "jid") else target
+    if not yes:
+        preview = text if len(text) <= 200 else text[:200] + "…"
+        what = f"{file.name} with caption {preview!r}" if file and text else file.name if file else repr(preview)
+        prompt = f"send to {label}: {what}?"
+        if sys.stdin.isatty():
+            typer.confirm(prompt, abort=True)
+        else:
+            typer.echo(f"{prompt} refusing without a TTY — pass --yes", err=True)
+            raise typer.Exit(2)
+    result = wa_mod.send(target, text, file=str(file) if file else None, reply_to=reply_to)
+    if as_json:
+        _emit_json(result)
+        return
+    typer.echo(f"sent to {label}", err=True)
+    if result.get("store_warning"):
+        typer.echo(f"sent, but not recorded locally: {result['store_warning']} — don't resend", err=True)
+
+
+@wa_app.command("me")
+def wa_me(
+    text: str = typer.Argument("", help="message (WhatsApp formatting, see `ko wa send -h`); `-` reads stdin; omit to read replies"),
+    file: Path = typer.Option(None, "--file", help="attach a photo, PDF or other file", exists=True, dir_okay=False),
+    title: str = typer.Option(None, "--title", "-t", help="a few words on what it's about"),
+    n: int = typer.Option(10, "-n", help="with no text: how many recent messages to read"),
+    as_json: bool = _WA_JSON,
+) -> None:
+    """Message KO on WhatsApp, headed with the project and agent; no send gate (it only reaches KO).
+    Bare `ko wa me` reads that chat, KO's replies included (↩ shows what each answers).
+    Example: `ko wa me "Draft ready: *invoice summary*" -t invoices --file out.pdf`"""
+    if text == "-":
+        text = sys.stdin.read()
+    if not text and not file:
+        _wa_note()
+        msgs = wa_mod.read(wa_mod.my_jid(), n=n)
+        if not msgs:
+            _no_results("no messages", as_json)
+        if as_json:
+            _emit_json(msgs)
+            return
+        for m in msgs:
+            typer.echo(_wa_line(m, chat=False))
+        return
+    result = wa_mod.send_me(text, file=str(file) if file else None, title=title)
+    if as_json:
+        _emit_json(result)
+        return
+    typer.echo(f"sent to KO: {result.get('id', '')}", err=True)
+
+
+@wa_app.command("sync")
+def wa_sync() -> None:
+    """Fetch new messages once (a few seconds); a no-op while `wacli sync --follow` runs."""
+    typer.echo(wa_mod.sync(), err=True)

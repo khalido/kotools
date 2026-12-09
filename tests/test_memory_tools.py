@@ -175,7 +175,7 @@ def test_ai_agent_has_all_toolsets(dirs) -> None:
 
     names = set()
     for ts in ai.agent.toolsets:
-        names.update(getattr(ts, "tools", {}).keys())
+        names.update(getattr(getattr(ts, "wrapped", ts), "tools", {}).keys())  # gated() wraps
     # one representative tool per toolset, plus memory
     for expected in (
         "exa_search",

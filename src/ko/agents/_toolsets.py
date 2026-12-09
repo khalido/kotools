@@ -617,3 +617,24 @@ def book_lookup(title: str, n: int = 5) -> dict:
         return {"book": book, "reviews": book_mod.reviews(title, found, n=n)}
 
     return _try("book_lookup", _do)
+
+
+# --- command allowlist: a tool is offered only when the ko command it mirrors is enabled ---
+# (`[commands] only` in config.toml; config.command_enabled owns the answer). `files` has no
+# command twin: it belongs to `ko ai` itself. tests/test_commands_only.py checks every tool is here.
+TOOL_COMMAND = {
+    "exa_search": "exa", "exa_get": "exa", "fetch_url": "fetch", "reddit_search": "reddit",
+    "arxiv_search": "arxiv", "arxiv_fetch": "arxiv",
+    "papers_search": "papers", "papers_cites": "papers", "papers_refs": "papers", "papers_get": "papers",
+    "hf_top": "hf", "hf_search": "hf", "hf_info": "hf", "hf_get": "hf", "hf_models": "hf",
+    "hn_top": "hn", "hn_front_page": "hn", "hn_search": "hn", "hn_search_comments": "hn", "hn_discussion": "hn",
+    "model_info": "models", "pkg_info": "pkg",
+    "tv_lookup": "tv", "tv_reviews": "tv", "now_in_cinemas": "tv", "book_lookup": "book",
+}
+
+
+def gated(toolset: FunctionToolset) -> FunctionToolset:
+    """`toolset` minus the tools whose command the allowlist turned off."""
+    from ko import config
+
+    return toolset.filtered(lambda _ctx, tool: config.command_enabled(TOOL_COMMAND[tool.name]))

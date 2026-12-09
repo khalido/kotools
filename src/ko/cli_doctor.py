@@ -127,6 +127,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("llm", f"one-shot LLM (default {default})", default_key or "?", llm_status),
         ("decide", "typed probabilities via Jev (yes/no, choice, score, tags)", "OPENROUTER_API_KEY (or TYPESAFE_API_KEY)", _key_status("OPENROUTER_API_KEY") if config.key_source("OPENROUTER_API_KEY") else _key_status("TYPESAFE_API_KEY")),
         ("x", "X posts (paid tier for reads)", "X_BEARER_TOKEN", _key_status("X_BEARER_TOKEN")),
+        ("wa", "WhatsApp chats, read, search, files, send (send config-gated)", "wacli (brew install openclaw/tap/wacli) + `wacli auth`", _found(bool(shutil.which("wacli")))),
         ("tt", "TickTick tasks (read+write via Open API v1) — Settings → Account → API Token", "TICKTICK_API_KEY", _key_status("TICKTICK_API_KEY")),
         ("publish", "deploy a folder to Cloudflare (static)", "wrangler + KO_CLOUDFLARE_API_TOKEN/ACCOUNT_ID", _publish_status()),
         ("agent", "research agent (web search via exa)", "VERCEL_AI_GATEWAY_API_KEY + EXA_API_KEY", _key_status("VERCEL_AI_GATEWAY_API_KEY")),
@@ -248,14 +249,15 @@ def doctor(
     """Setup health check: every tool, what it needs, and whether it's ready.
 
     --json: {tools:[{tool,does,needs,status}], settings:[{name,value,source}], dirs:{…},
-    models:{count,providers}, config_error, online} — the table truncates long values, JSON never does."""
+    models:{count,providers}, config_error, commands_only (null = all commands), online} — the table truncates long values, JSON never does."""
     from rich.console import Console
     from rich.table import Table
 
     from . import dirs, models
     from .cli_google import account_lines
 
-    rows = _tool_rows()
+    only = config.commands_only()
+    rows = [r for r in _tool_rows() if config.command_enabled(r[0])]
     online = _online()
     if online:
         models.refresh_catalogs()  # populate/refresh the model catalog caches
@@ -277,6 +279,7 @@ def doctor(
                 },
                 "models": {"count": len(extra), "providers": providers},
                 "config_error": config.config_error(),
+                "commands_only": sorted(only) if only is not None else None,
                 "online": online,
             }
         )
@@ -291,6 +294,8 @@ def doctor(
     for name, does, needs, (status, color) in rows:
         table.add_row(name, does, needs, f"[{color}]{status}[/{color}]")
     console.print(table)
+    if only is not None:
+        console.print(f"[yellow]command allowlist on (\\[commands] only): {', '.join(sorted(only))}[/yellow]", highlight=False)
     if not online:
         console.print("[yellow]offline — skipped the live checks (model catalog refresh, credit balances, account lookups)[/yellow]")
     console.print(f"[dim]models available to -m: {len(extra)} across {', '.join(providers) or 'none'}[/dim]")

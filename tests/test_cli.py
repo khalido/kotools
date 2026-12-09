@@ -514,7 +514,7 @@ def test_doctor_json_shape(monkeypatch):
     r = CliRunner().invoke(app, ["doctor", "--json"])
     assert r.exit_code == 0, r.output
     data = json.loads(r.stdout)
-    assert set(data) == {"tools", "settings", "dirs", "models", "config_error", "online"}
+    assert set(data) == {"tools", "settings", "dirs", "models", "config_error", "commands_only", "online"}
     assert data["online"] is False
     assert data["tools"] and all(t["tool"] and t["status"] for t in data["tools"])
     assert {s["name"] for s in data["settings"]} >= {"llm model", "google account"}

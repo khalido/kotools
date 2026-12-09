@@ -108,6 +108,31 @@ def get(section: str, key: str, default=None):
     return (_data().get(section) or {}).get(key, default)
 
 
+# --- command allowlist: `[commands] only = [...]` registers just those commands ---
+# For focus, not security: a box that runs a few read-only commands (the family Pi) shows its
+# agents only those. `doctor` and `logs` stay so the box can still explain itself.
+ALWAYS_ON = frozenset({"doctor", "logs"})
+
+
+def commands_only() -> frozenset[str] | None:
+    """The configured allowlist plus ALWAYS_ON, or None when `[commands] only` is unset (everything)."""
+    only = get("commands", "only")
+    if only is None:
+        return None
+    if not isinstance(only, list) or not all(isinstance(n, str) for n in only):
+        raise ConfigError(
+            f"{config_dir() / 'config.toml'}: [commands] only must be a list of command names, "
+            'e.g. only = ["hn", "fetch"]'
+        )
+    return frozenset(only) | ALWAYS_ON
+
+
+def command_enabled(name: str) -> bool:
+    """Is top-level command `name` enabled? The one answer every consumer (CLI, ko ai, MCP) uses."""
+    allow = commands_only()
+    return allow is None or name in allow
+
+
 def setting(env_var: str, section: str, key: str, default=None):
     """A non-secret setting with the standard resolution chain: env var wins, then a
     command-set local setting (settings.json), then config.toml `[section] key`, then the
