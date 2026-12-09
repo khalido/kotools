@@ -2049,23 +2049,23 @@ def wa_chats(
 
 @wa_app.command("read")
 def wa_read(
-    chat: str = typer.Argument(None, help="part of a chat name, a phone number or JID; omit with --from for all chats"),
+    chats: list[str] = typer.Argument(None, help="chat(s): part of a name, a phone number or JID; omit with --from for all chats"),
     n: int = typer.Option(30, "-n", help="how many messages (the latest)"),
     since: str = _WA_SINCE,
     sender: str = _WA_FROM,
     as_json: bool = _WA_JSON,
 ) -> None:
-    """A chat's latest messages, oldest first; `ko wa <chat>` is a shortcut, `ko wa --from <name>`
-    reads what one person sent across chats. WhatsApp's own protocol rows are left out."""
+    """Latest messages, oldest first; several chats merge into one timeline. `ko wa <chat>...` is a
+    shortcut; `ko wa --from <name>` reads one person across chats. Protocol rows are left out."""
     _wa_note()
-    msgs = wa_mod.read(chat, n=n, since=since, sender=sender)
+    msgs = wa_mod.read(chats, n=n, since=since, sender=sender)
     if not msgs:
         _no_results("no messages", as_json)
     if as_json:
         _emit_json(msgs)
         return
     for m in msgs:
-        typer.echo(_wa_line(m, chat=chat is None))
+        typer.echo(_wa_line(m, chat=len(chats or []) != 1))
     if len(msgs) == n:
         typer.echo(f"(the latest {n}; -n for more)", err=True)
 
@@ -2073,7 +2073,7 @@ def wa_read(
 @wa_app.command("search")
 def wa_search(
     query: list[str] = typer.Argument(..., help="words to find (full-text)"),
-    chat: str = typer.Option(None, "--chat", "-c", help="only this chat (part of its name)"),
+    chats: list[str] = typer.Option(None, "--chat", "-c", help="only this chat (part of its name); repeat for several"),
     sender: str = _WA_FROM,
     n: int = typer.Option(20, "-n", help="max results"),
     since: str = _WA_SINCE,
@@ -2081,7 +2081,7 @@ def wa_search(
 ) -> None:
     """Search messages across chats, newest first."""
     _wa_note()
-    msgs = wa_mod.search(" ".join(query), chat=chat, n=n, since=since, sender=sender)
+    msgs = wa_mod.search(" ".join(query), chats, n=n, since=since, sender=sender)
     if not msgs:
         _no_results("no matches", as_json)
     if as_json:

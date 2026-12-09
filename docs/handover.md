@@ -4,7 +4,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Just done (2026-12-09)
 
-- **`ko wa`: WhatsApp via wacli.** Chats, read a chat or one sender, search, `get` a file (`-t` transcribes a voice note, Urdu → English), `send` (opt-in, confirmed), `me` (message KO, headed with project and agent), `sync`. Reads sync first when the archive is over 15 min old. Why and how: WORKLOG 2026-12-09.
+- **`ko wa`: WhatsApp via wacli.** Chats, read one or several chats or one sender, search, `get` a file (`-t` transcribes a voice note, Urdu → English), `send` (opt-in, confirmed), `me` (message KO, headed with project and agent), `sync`. Reads sync first when the archive is over 15 min old. Why and how: WORKLOG 2026-12-09.
 - **`[commands] only = [...]`**: a box (the family Pi) registers just some commands; `doctor` and `logs` always on. WORKLOG 2026-12-09.
 - **Audio through the gateway:** `GatewayChatModel` sends audio as a `file` part, so `ko llm -f x.oga` works for any format.
 
@@ -31,7 +31,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 ## Waiting on KO
 
 - Telemetry check: set `POSTHOG_API_KEY` and `[telemetry] enabled = true`, run `ko llm "hi"` and `ko ai`, check `$ai_generation` events land in PostHog, close issue #2.
-- Keys: `OMDB_API_KEY` (OMDb scores), AeroDataBox (`ko flight` fallback, designed in `docs/flight.md`); set `[tmdb] my_providers`.
+- Keys: `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` (app "kotools"; until set, `ko reddit` fails and `ko fetch` Reddit falls back to mirrors, which are down), `OMDB_API_KEY` (OMDb scores), AeroDataBox (`ko flight` fallback, designed in `docs/flight.md`); set `[tmdb] my_providers`.
 - Gmail: delete test draft `r-39674769328854445` and everx's "OLD, delete" drafts (`ko gmail draft delete --yes`).
 - `ko google auth kd` / `sfl` to add the YouTube and Contacts scopes; whether the OAuth app is still in Testing (7-day tokens).
 - Delete "ko nb test verified (safe to delete)" in notebook.google.com.

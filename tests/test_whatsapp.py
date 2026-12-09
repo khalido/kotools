@@ -261,3 +261,16 @@ def test_transcribe_refuses_non_audio(tmp_path):
     doc.write_bytes(b"%PDF")
     with pytest.raises(whatsapp.WaError):
         whatsapp.transcribe(str(doc))
+
+
+def test_read_merges_several_chats(fake):
+    calls, state = fake
+    state["messages"] = [_msg(MsgID="B", Timestamp="2026-01-02T05:00:00Z"), _msg(MsgID="A")]
+    msgs = whatsapp.read([GROUP, "15550002"], n=3)
+    chats = [c[0][c[0].index("--chat") + 1] for c in calls if c[0][0] == "messages"]
+    assert chats == [GROUP, "15550002@s.whatsapp.net"]
+    assert [m.id for m in msgs] == ["A", "B", "B"]  # merged by time, latest 3
+
+
+def test_route_several_chats():
+    assert cli._route(["wa", "mes", "umair"]) == ["wa", "read", "mes", "umair"]

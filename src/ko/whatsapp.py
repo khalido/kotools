@@ -281,36 +281,54 @@ def _jid(chat: Chat | str) -> str:
     return chat.jid if isinstance(chat, Chat) else chat
 
 
-def read(chat: str | None = None, n: int = 30, since: str | None = None, sender: str | None = None) -> list[Message]:
-    """The last `n` messages, oldest first (a transcript): one chat, one sender across all chats,
-    or both. WhatsApp's own protocol rows are left out."""
-    if not chat and not sender:
+def _chat_list(chats: str | list[str] | None) -> list[str]:
+    return [chats] if isinstance(chats, str) else list(chats or [])
+
+
+def read(
+    chats: str | list[str] | None = None, n: int = 30, since: str | None = None, sender: str | None = None
+) -> list[Message]:
+    """The last `n` messages, oldest first (a transcript): one or more chats merged into one
+    timeline, one sender across all chats, or both. WhatsApp's own protocol rows are left out."""
+    names = _chat_list(chats)
+    if not names and not sender:
         raise WaError("read needs a chat, --from, or both", code="usage")
-    args = ["messages", "list", "--limit", str(n + 20)]  # headroom for dropped protocol rows
-    if chat:
-        args += ["--chat", _jid(resolve_chat(chat))]
-    if sender:
-        args += ["--sender", resolve_contact(sender)]
-    if since:
-        args += ["--after", after(since)]
-    rows = (_run(*args) or {}).get("messages") or []
-    if sender:  # wacli's --sender also matches your own messages in a chat with that person
-        rows = [r for r in rows if not r.get("FromMe")]
-    return list(reversed(_messages(rows)[:n]))
+    merged: list[Message] = []
+    for chat in names or [None]:
+        args = ["messages", "list", "--limit", str(n + 20)]  # headroom for dropped protocol rows
+        if chat:
+            args += ["--chat", _jid(resolve_chat(chat))]
+        if sender:
+            args += ["--sender", resolve_contact(sender)]
+        if since:
+            args += ["--after", after(since)]
+        rows = (_run(*args) or {}).get("messages") or []
+        if sender:  # wacli's --sender also matches your own messages in a chat with that person
+            rows = [r for r in rows if not r.get("FromMe")]
+        merged += reversed(_messages(rows)[:n])
+    return sorted(merged, key=lambda m: m.when)[-n:]  # stable: each chat keeps its own order
 
 
 def search(
-    query: str, chat: str | None = None, n: int = 20, since: str | None = None, sender: str | None = None
+    query: str,
+    chats: str | list[str] | None = None,
+    n: int = 20,
+    since: str | None = None,
+    sender: str | None = None,
 ) -> list[Message]:
-    """Full-text search of the local archive, newest first. Protocol rows left out."""
-    args = ["messages", "search", "--limit", str(n)]
-    if chat:
-        args += ["--chat", _jid(resolve_chat(chat))]
-    if sender:
-        args += ["--from", resolve_contact(sender)]
-    if since:
-        args += ["--after", after(since)]
-    return _messages((_run(*args, "--", query) or {}).get("messages") or [])
+    """Full-text search of the local archive, newest first: all chats, or only the given ones.
+    Protocol rows left out."""
+    merged: list[Message] = []
+    for chat in _chat_list(chats) or [None]:
+        args = ["messages", "search", "--limit", str(n)]
+        if chat:
+            args += ["--chat", _jid(resolve_chat(chat))]
+        if sender:
+            args += ["--from", resolve_contact(sender)]
+        if since:
+            args += ["--after", after(since)]
+        merged += _messages((_run(*args, "--", query) or {}).get("messages") or [])
+    return sorted(merged, key=lambda m: m.when, reverse=True)[:n]
 
 
 def download(chat: str, msg_id: str, output: str | None = None) -> str:

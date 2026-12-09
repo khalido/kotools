@@ -16,6 +16,7 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko arxiv` | arxiv relevance search + paper → markdown | pull a paper to read or feed an agent |
 | `ko hf` | [HF Daily Papers](https://huggingface.co/papers): trending ML papers with linked code and models | what's new in ML today, with repos to try |
 | `ko hn` | Hacker News top, search, comment trees (no key) | practitioner signal and the discussion itself |
+| `ko reddit` | Reddit search and comment threads (official app-only OAuth) | `ko reddit <url>` reads a thread; also what `ko fetch` uses for Reddit |
 | `ko x` | X search, lists, user timelines (official [XDK](https://docs.x.com/xdks/python/overview)) | `ko x ai` = my AI list; search a list months back |
 | `ko exa` | semantic web search + URL → markdown ([Exa](https://exa.ai)); alias `ko websearch` | posts and lab pages a keyword search misses |
 | `ko fetch` | URL → markdown, routed by host (arxiv, YouTube, PDF, Reddit, Wikipedia); archive.today for paywalls, Wayback for dead links | `ko <url>`: read a page or PDF as text |
@@ -26,7 +27,10 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko tv` / `ko movie` | movie/TV card (rating, AU classification, cast, AU cinema dates, trailer) + where to stream ([TMDB](https://developer.themoviedb.org), AU); `-r` critics' reviews; `ko movie --now` what's in cinemas | worth watching, and where |
 | `ko book` | which book ([Open Library](https://openlibrary.org/developers/api)) + critical reviews (Exa) | worth reading |
 | `ko tt` | TickTick lists and tasks, read and write (Open API v1) | `ko tt` lists my lists; `ko tt add "…" --due tomorrow` |
+| `ko polymarket` / `ko odds` | prediction-market odds from Polymarket (no key): what's trading now, or search | `ko odds australia election` |
+| `ko flight` | flight status card: airports, local scheduled/estimated/actual times, terminal, gate ([OAG](https://developers.oag.com)) | `ko flight EK604` |
 | `ko pkg info` | npm/PyPI package: latest version, release date, advisories, stars, last push, release notes (no key) | before adopting or upgrading a dependency |
+| `ko llms` | a docs site's, package's or repo's `/llms.txt`; `ko llms .` checks every dependency of this project | give an agent a library's docs |
 
 ### AI
 
@@ -48,7 +52,16 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko drive` | mirror a Drive folder locally, push edits back in place | a client's folder in `data/acme/`, refreshed in one command |
 | `ko cal` | agenda merged across Google accounts + quick-add | next 7 days; `ko cal use sfl Work` sets where `cal add` lands |
 | `ko gmail` | Gmail threads, attachments, drafts; sending is opt-in | `ko gmail from alice`; `ko gmail draft reply <thread> --md note.md` |
+| `ko contacts` | search and list Google Contacts (`--other` for people you've emailed but never saved) | `ko contacts alice` |
+| `ko nb` | Gemini Notebook: list, show, create notebooks and add URLs, files or stdin (personal Gmail) | `ko nb add "Research" <url>` |
 | `ko google` | sign in and pick accounts (short tags, `-a <tag>`) | `ko google auth home`, `ko google use sfl` |
+
+### WhatsApp
+
+| Command | What it does | What I use it for |
+|---|---|---|
+| `ko wa` | WhatsApp through [wacli](https://wacli.sh), with ko as a linked device: chats, read one or several chats, search, download files (`-t` turns a voice note into English text), send (opt-in) | `ko wa "SFL MES" --since 1d`; `ko wa --from abid` |
+| `ko wa me` | message me, headed with the project and agent that sent it; no send setting needed | an agent sends me a PDF or a finding |
 
 ### Make and manage
 
@@ -59,6 +72,7 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko prompt` | my "how I build X" kickoff briefs | `ko prompt research-papers` → load into an agent |
 | `ko refs` | manage `~/code/refs` (reference repo clones) | `ko refs` pulls all; `add <url>` clones + remembers |
 | `ko mcp` | inspect and call MCP servers | what a server offers before wiring it in |
+| `ko usage` | coding-agent subscriptions: limits used and pace to the reset (all devices), this Mac's tokens at API prices | am I about to run out of Claude this week |
 
 Utilities: `ko doctor` (setup status; run it first), `ko billing` (credit left), `ko logs` (recent commands). Every LLM call prints its cost to stderr: an estimate from the gateway's listed price, or OpenRouter's billed cost. `ko logs` keeps one JSON event per command (argv, caller, duration, exit code, model, tokens, cost, error) in `~/.local/state/ko/logs/`; `ko logs --errors` lists failures. Agents keep their own markdown memory, plus a shared `~/.config/ko/memory.md` about you, and save resumable sessions; `ko agent sessions summarize` indexes them.
 
@@ -108,9 +122,10 @@ Model calls use two providers, because pydantic-ai can't reach decision models o
 | `TMDB_READ_ACCESS_TOKEN` (or `TMDB_TOKEN`) | `ko tv`, `ko movie` | free | v4 read access token from [TMDB settings](https://www.themoviedb.org/settings/api). Your own services go first, marked ✓, with `[tmdb] my_providers = ["Netflix", "Stan"]` in config.toml. |
 | `TICKTICK_API_KEY` | `ko tt` | (TickTick sub) | TickTick → avatar → Settings → Account → API Token. Also works for TickTick's hosted MCP and CLI. |
 | `S2_API_KEY` | `ko papers` (optional) | free | [Semantic Scholar](https://www.semanticscholar.org/product/api): adds `tldr` and `similar`. |
-| `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` | `ko fetch` Reddit (planned) | free (100 req/min) | Script app **"kotools"** at [developers.reddit.com/apps](https://developers.reddit.com/apps), app-only read token. Not Devvit: Devvit tokens only work inside Reddit's platform. |
+| `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` | `ko reddit`, `ko fetch` Reddit | free (100 req/min) | Script app **"kotools"** at [developers.reddit.com/apps](https://developers.reddit.com/apps), app-only read token. Not Devvit: Devvit tokens only work inside Reddit's platform. |
 | — (Google OAuth) | `ko gsheets`, `gdocs`, `drive`, `cal`, `gmail` | free | Browser consent once per account; token cached locally. See below. |
-| — | `ko arxiv`, `ko hn`, `ko hf`, `ko papers`, `ko doc` (text layer, or `-e vision`), `ko pkg`, `ko yt` transcripts | free | No auth. |
+| — (wacli) | `ko wa` | free | `brew install openclaw/tap/wacli`, then `wacli auth` once to link it as a WhatsApp device. Voice-note transcription uses the gateway key. |
+| — | `ko arxiv`, `ko hn`, `ko polymarket`, `ko hf`, `ko papers`, `ko doc` (text layer, or `-e vision`), `ko pkg`, `ko yt` transcripts | free | No auth. |
 
 ## Where ko keeps things
 
