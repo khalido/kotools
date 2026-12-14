@@ -1,23 +1,29 @@
-# Handover — 2026-12-09
+# Handover — 2026-12-10
 
 Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's open.
 
-## Just done (2026-12-09)
+## Just done (2026-12-10 to 12-13, uncommitted until KO approves)
 
-- **`ko wa`: WhatsApp via wacli.** Chats, read one or several chats or one sender, search, `get` a file (`-t` transcribes a voice note, Urdu → English), `send` (opt-in, confirmed), `me` (message KO, headed with project and agent), `sync`. Reads sync first when the archive is over 15 min old. Why and how: WORKLOG 2026-12-09.
-- **`[commands] only = [...]`**: a box (the family Pi) registers just some commands; `doctor` and `logs` always on. WORKLOG 2026-12-09.
-- **Audio through the gateway:** `GatewayChatModel` sends audio as a `file` part, so `ko llm -f x.oga` works for any format.
+- **`ko flight` rebuilt on Exa's flight library:** status card, airport board (`ko flight SYD`), `trip A B` with fares; `--json` reshaped (breaking). OAG only as a fallback when its key is set. Design: `docs/flight.md`.
+- **`ko news <topic> --days N`:** an Exa search worded for news with a hard date floor, newest first.
+- **`ko fetch`:** archive.today's captcha page and Wayback's Cloudflare captures are refused, not returned as the article.
+- **`[commands] only` renamed `[commands] enabled`;** the old key fails loud. A turned-off command says so instead of "no such command".
+- **Startup:** Google and liteparse imported lazily; `test_commands_load_no_heavy_sdk_until_used` guards it. `ko hn --help` 333 → 205 ms. The rest is exa-py (~230 ms on every Exa call): filed exa-labs/exa-py#306.
+- **`ko drive` + `ko gsheets`:** `find`, `ls -1`, `info`, `mkdir`, `mv`, one-file `push`, parallel listing and downloads; `gsheets style`, `batch`, `new --folder`. From two persona tests and sfl-mes's feedback. WORKLOG 2026-12-13.
+- **Deps upgraded** (`uv lock --upgrade`); Exa's legacy `score` dropped from `--json`.
+- `ko wa` (2026-12-09) is committed but not pushed.
 
 ## Next, in order
 
-1. **Google MCP rule, deadline 1 Feb 2027:** agents must reach Workspace through Google's MCP servers, and agents calling `ko gmail`/`cal`/`drive` over bash are in scope. Plan and sources: `docs/google-mcp.md`. Step 1 (read the MCP tool reference) and step 2 (prototype the Gmail MCP with an `is_agentic` client) come first.
+1. **Google MCP rule, deadline 1 Feb 2027 — [issue #4](https://github.com/khalido/kotools/issues/4):** evaluate Google's MCP servers against every ko Google command (does MCP do all we need, and how well?), then decide how ko serves both callers: KO at a shell on REST, agents through an agentic client. Evaluation by mid-January. Plan and sources: `docs/google-mcp.md`.
 2. **`ko wa` follow-ups:** a read-only `wa` toolset for `ko ai`; `send --reply-to` in a group is untested (may need wacli's `--reply-to-sender`); a cross-chat unread digest is the one case for reading `wacli.db` directly.
-3. **The Pi:** install ko with `[commands] only`. `ko doctor` still prints the Google accounts block there, and `sum`'s LLM key has no row when `llm` isn't listed.
+3. **The Pi:** release first (PyPI's 2026.11.13 predates `ko wa`, `[commands] enabled` and the Exa flight), then `uv tool install kotools`, keys in `~/.config/ko/config.toml` `[keys]` over ssh, and `[commands] enabled`. `ko doctor` still prints the Google accounts block there, and `sum`'s LLM key has no row when `llm` isn't listed.
 4. **One agent follow-ups** (`docs/ideas.md` "One agent: follow-ups"): KO's call on tool overlap; prompt caching. Also proposed, not built: `gmail draft send` refuses a draft with Gmail-only image links (gate in the module).
-5. **Key registry:** one table of API keys that `ko doctor` rows are generated from.
-6. Decide `ko brief`'s future (keep, fold into `ko ai`, or drop).
-7. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
-8. Later: `lazy import` (PEP 810) for `_cli_shared.lazy()`; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
+5. **`ko drive share <id> <email> --role`** (always confirmed): deferred by KO 2026-12-13, the browser does it. `mv` into a shared drive: sfl-mes moved a Sheet sfl owns, from another account's My Drive folder into a shared drive, with the same addParents/removeParents call (2026-12-13; id and link kept). A folder and a file another account owns are untested; sfl-mes doesn't need them (they copy the lab's files).
+6. **Key registry:** one table of API keys that `ko doctor` rows are generated from.
+7. Decide `ko brief`'s future (keep, fold into `ko ai`, or drop).
+8. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
+9. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
 
 ## `ko wa`: things the code can't tell you
 
@@ -30,8 +36,10 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Waiting on KO
 
+- exa-labs/exa-py#306 (import time): drop nothing in ko until upstream answers.
+
 - Telemetry check: set `POSTHOG_API_KEY` and `[telemetry] enabled = true`, run `ko llm "hi"` and `ko ai`, check `$ai_generation` events land in PostHog, close issue #2.
-- Keys: `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` (app "kotools"; until set, `ko reddit` fails and `ko fetch` Reddit falls back to mirrors, which are down), `OMDB_API_KEY` (OMDb scores), AeroDataBox (`ko flight` fallback, designed in `docs/flight.md`); set `[tmdb] my_providers`.
+- Keys: `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` (app "kotools"; until set, `ko reddit` fails and `ko fetch` Reddit falls back to mirrors, which are down), `OMDB_API_KEY` (OMDb scores); set `[tmdb] my_providers`.
 - Gmail: delete test draft `r-39674769328854445` and everx's "OLD, delete" drafts (`ko gmail draft delete --yes`).
 - `ko google auth kd` / `sfl` to add the YouTube and Contacts scopes; whether the OAuth app is still in Testing (7-day tokens).
 - Delete "ko nb test verified (safe to delete)" in notebook.google.com.
@@ -42,7 +50,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Where things stand
 
-- Python 3.15, pydantic-ai 2.79. The installed `ko` is a uv tool env that ignores `uv lock`; reinstall against the lock: `uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/c.txt && uv tool install --reinstall --compile-bytecode -e . -c /tmp/c.txt` (keep `--compile-bytecode`: agent shells set `PYTHONDONTWRITEBYTECODE=1`).
+- Python 3.15, pydantic-ai 2.80. The installed `ko` is a uv tool env that ignores `uv lock`; reinstall against the lock: `uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/c.txt && uv tool install --reinstall --compile-bytecode -e . -c /tmp/c.txt` (keep `--compile-bytecode`: agent shells set `PYTHONDONTWRITEBYTECODE=1`).
 - koevguide calls `ko yt channel --json`; shape changes there break it.
 - ko vs jaldi split stands: no new gmail/cal features in ko.
 - ops/.venv is Python 3.14 with kotools editable by hand; it breaks on its next rebuild.

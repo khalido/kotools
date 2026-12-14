@@ -18,7 +18,8 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko hn` | Hacker News top, search, comment trees (no key) | practitioner signal and the discussion itself |
 | `ko reddit` | Reddit search and comment threads (official app-only OAuth) | `ko reddit <url>` reads a thread; also what `ko fetch` uses for Reddit |
 | `ko x` | X search, lists, user timelines (official [XDK](https://docs.x.com/xdks/python/overview)) | `ko x ai` = my AI list; search a list months back |
-| `ko exa` | semantic web search + URL → markdown ([Exa](https://exa.ai)); alias `ko websearch` | posts and lab pages a keyword search misses |
+| `ko exa` | semantic web search + URL → markdown ([Exa](https://exa.ai)); alias `ko websearch`. Live: news within minutes, and structured pages for weather, transit, sports, markets | posts and lab pages a keyword search misses |
+| `ko news` | recent news on a topic, newest first: date, outlet, headline, key passage (Exa) | `ko news Exa funding -d 2` |
 | `ko fetch` | URL → markdown, routed by host (arxiv, YouTube, PDF, Reddit, Wikipedia); archive.today for paywalls, Wayback for dead links | `ko <url>`: read a page or PDF as text |
 | `ko sum` | fetch + summarize in one step (Gemini Flash-Lite); takes URLs, files or stdin | `ko sum <url>`, `ko hn item 123 \| ko sum` |
 | `ko doc` | PDF / Office / image → text, page-marked for citing; pages with no text layer are OCR'd (DeepSeek on the gateway, ~$0.001 a page; stops and asks over 50 pages or $0.25; `-e vision` for free Apple OCR); `--deep` for multi-column layouts | `ko report.pdf` |
@@ -28,7 +29,7 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko book` | which book ([Open Library](https://openlibrary.org/developers/api)) + critical reviews (Exa) | worth reading |
 | `ko tt` | TickTick lists and tasks, read and write (Open API v1) | `ko tt` lists my lists; `ko tt add "…" --due tomorrow` |
 | `ko polymarket` / `ko odds` | prediction-market odds from Polymarket (no key): what's trading now, or search | `ko odds australia election` |
-| `ko flight` | flight status card: airports, local scheduled/estimated/actual times, terminal, gate ([OAG](https://developers.oag.com)) | `ko flight EK604` |
+| `ko flight` | a flight's status (every leg, gates, delays, baggage belt), an airport's departures or arrivals board, the flights between two places ([Exa](https://exa.ai/blog/flights); [OAG](https://developers.oag.com) as a fallback) | `ko flight EK414`, `ko flight SYD`, `ko flight trip SYD MEL -n` |
 | `ko pkg info` | npm/PyPI package: latest version, release date, advisories, stars, last push, release notes (no key) | before adopting or upgrading a dependency |
 | `ko llms` | a docs site's, package's or repo's `/llms.txt`; `ko llms .` checks every dependency of this project | give an agent a library's docs |
 
@@ -47,9 +48,9 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 
 | Command | What it does | What I use it for |
 |---|---|---|
-| `ko gsheets` | read and write Google Sheets | dump data and formulas; writes refuse to overwrite |
+| `ko gsheets` | read, write and format Google Sheets | dump data and formulas; writes refuse to overwrite; `style` tidies a table, `batch` sends raw API requests |
 | `ko gdocs` | Markdown ↔ Google Docs, comments, tabs | push a proposal `.md`, read feedback back; per-tab get/edit |
-| `ko drive` | mirror a Drive folder locally, push edits back in place | a client's folder in `data/acme/`, refreshed in one command |
+| `ko drive` | find a folder, list it, mirror it locally, push edits back in place, move files | a client's folder in `data/acme/`, refreshed in one command |
 | `ko cal` | agenda merged across Google accounts + quick-add | next 7 days; `ko cal use sfl Work` sets where `cal add` lands |
 | `ko gmail` | Gmail threads, attachments, drafts; sending is opt-in | `ko gmail from alice`; `ko gmail draft reply <thread> --md note.md` |
 | `ko contacts` | search and list Google Contacts (`--other` for people you've emailed but never saved) | `ko contacts alice` |
@@ -113,7 +114,7 @@ Model calls use two providers, because pydantic-ai can't reach decision models o
 | Env var | Used by | Paid? | Notes |
 |---|---|---|---|
 | `VERCEL_AI_GATEWAY_API_KEY` | `ko llm`, `ko ai`, agents, `ko sum`, `ko brief`, `ko yt -s`, `ko doc` OCR | 💰 | [Vercel AI Gateway](https://vercel.com/docs/ai-gateway): one prepaid pool, any model (`vercel ai-gateway api-keys create`). Tiers by price: basic = deepseek-v4.1-flash (`ko llm`, `ko ai`, `ko brief`), medium = gpt-6.1-terra, smart = kimi-k3.1-pro (research). Tested models and their host order live in `src/ko/models.py`. Override a tier in `[llm]`, or `-m` per run. |
-| `EXA_API_KEY` | `ko exa`, agents | 💰 | $7 per 1k searches (contents for 10 results included); contents alone $1 per 1k pages. [exa.ai](https://exa.ai) |
+| `EXA_API_KEY` | `ko exa`, `ko news`, `ko flight`, agents | 💰 | $7 per 1k searches (contents for 10 results included); contents alone $1 per 1k pages. [exa.ai](https://exa.ai) |
 | `X_BEARER_TOKEN` | `ko x` | 💰 | X API v2 bearer token. Pay-per-use: prepaid credits, ~$0.005 per post read. [developer.x.com](https://developer.x.com) |
 | `OPENROUTER_API_KEY` | `ko decide` (Jev) | 💰 | [OpenRouter](https://openrouter.ai/keys). `TYPESAFE_API_KEY` goes direct to TypeSafe instead. |
 | `GEMINI_API_KEY` | `ko doc --deep --describe`, `-m google:…` | 💰 | Direct Gemini on a paid project, so Google doesn't train on what's sent. |
@@ -145,10 +146,10 @@ To give a machine (and the agents on it) only some commands, list them in `confi
 
 ```toml
 [commands]
-only = ["hn", "hf", "arxiv", "papers", "fetch", "sum", "yt", "pkg"]
+enabled = ["hn", "hf", "arxiv", "papers", "fetch", "sum", "yt", "pkg"]
 ```
 
-Everything else is never registered: it's absent from `ko --help` and fails as an unknown command, and `ko ai` gets only the matching tools. `doctor` and `logs` always stay, so the box can still report its setup and failures. Hidden aliases follow their command (`fetch` brings `webfetch`). A name that isn't a command, or an alias listed instead of its command, stops every run with an error. `only = []` leaves just `doctor` and `logs`; no `[commands]` section means all commands. It's for focus, not security: a box that shouldn't reach Google simply has no Google token.
+Everything else is never registered: it's absent from `ko --help` and fails with "ko gmail is turned off on this machine", naming the list, and `ko ai` gets only the matching tools. `doctor` and `logs` always stay, so the box can still report its setup and failures. Hidden aliases follow their command (`fetch` brings `webfetch`). A name that isn't a command, or an alias listed instead of its command, stops every run with an error. `enabled = []` leaves just `doctor` and `logs`; no `[commands]` section means all commands. It's for focus, not security: a box that shouldn't reach Google simply has no Google token.
 
 ## Google setup (one-off)
 
@@ -213,7 +214,13 @@ Keep the Markdown in git as the source of truth: push to a Doc for review, pull 
 Keep a local copy of a client's Drive folder (say a gitignored `data/acme/`), refresh it in one command, and push edits back without breaking links:
 
 ```
+ko drive find invoices                        # folders and files by name, with their ids
+ko drive ls root -1                           # the top of My Drive, one level, subfolders ending in /
 ko drive ls <folder-url>                      # everything under it, recursively (TSV: path, size, modified, id)
+ko drive mv <file-id> <file-id> <folder-id>   # move them; ids and links stay, sharing follows the folder
+ko drive push report.pdf <folder-id>          # one file: add it, or replace the one of that name in place
+ko drive info <id>                            # path, owner, last edit, link, who has access
+ko drive mkdir "Q4" <folder-id>               # make a folder (or find the one already there)
 ko drive pull <folder-url> data/acme          # download new and changed files; never deletes; Docs/Sheets/Slides → docx/xlsx/pptx
 ko drive pull data/acme                       # refresh: the dir remembers its folder
 ko drive push data/acme                       # upload local changes; existing files update in place (same id, sharing kept)

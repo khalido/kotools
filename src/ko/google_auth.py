@@ -35,15 +35,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
-from google.auth.exceptions import TransportError
-from googleapiclient.errors import HttpError
-
-# The google-auth transport, OAuth flow and discovery load on first use: at the top they cost
-# ~70 ms on every `ko` command, Google or not.
+# Google's libraries load on first use: `main()` imports this module for `AuthError` on every
+# `ko` command, Google or not (the errors module alone was +21 ms, 2026-12-10).
 if TYPE_CHECKING:
     from google.oauth2 import service_account
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import Resource
+    from googleapiclient.errors import HttpError
 
 from . import config
 from .dirs import config_dir, state_dir, state_file
@@ -83,6 +81,7 @@ def _network_errors() -> tuple[type[BaseException], ...]:
     callers catch these and not every OSError (a full disk during a download isn't a network blip).
     httplib2 wraps a DNS miss as ServerNotFoundError; google-auth wraps a failed refresh as TransportError."""
     import httplib2  # ~20 ms; loaded here so `ko` commands that never touch Google skip it
+    from google.auth.exceptions import TransportError
 
     return (
         ssl.SSLError, ConnectionError, TimeoutError, socket.gaierror, httplib2.ServerNotFoundError, TransportError,
@@ -494,6 +493,7 @@ def _check_cached(readonly: bool, account: str) -> tuple[Credentials | None, str
         return creds, ""
     if not creds.refresh_token:
         return None, f"{who} has an expired token with no refresh token"
+    from google.auth.exceptions import TransportError
     from google.auth.transport.requests import Request  # outside the try, as above
 
     try:

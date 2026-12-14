@@ -313,22 +313,34 @@ def _count_comments(children: list[dict]) -> int:
     )
 
 
+def _iter(children: list[dict], depth: int, max_depth: int | None = None):
+    """Text-bearing comments depth-first, in the order given (deleted/flagged come back text-less)."""
+    if max_depth is not None and depth > max_depth:
+        return
+    for child in children:
+        if child.get("text"):
+            yield _comment(child, depth)
+        if max_depth is None or depth < max_depth:
+            yield from _iter(child.get("children") or [], depth + 1, max_depth)
+
+
 def _walk(
     children: list[dict],
     depth: int,
     out: list[Comment],
     limit: int,
     max_depth: int | None = None,
+    max_chars: int = 0,
 ) -> None:
-    if max_depth is not None and depth > max_depth:
-        return
-    for child in children:
-        if limit and len(out) >= limit:
+    """Append comments in order until `limit` comments or `max_chars` of comment text (0 = no
+    cap). A comment that would overrun the budget ends the walk, whole: text is never cut, and
+    the first comment always goes in."""
+    used = sum(len(c.text) for c in out)
+    for c in _iter(children, depth, max_depth):
+        if (limit and len(out) >= limit) or (max_chars and out and used + len(c.text) > max_chars):
             return
-        if child.get("text"):  # deleted/flagged comments come back text-less
-            out.append(_comment(child, depth))
-        if max_depth is None or depth < max_depth:
-            _walk(child.get("children") or [], depth + 1, out, limit, max_depth)
+        out.append(c)
+        used += len(c.text)
 
 
 def _ranked(children: list[dict], kids: list[int]) -> list[dict]:
@@ -410,12 +422,14 @@ def item(
     item_id: str,
     max_comments: int = DEFAULT_MAX_COMMENTS,
     max_depth: int | None = None,
+    max_chars: int = 0,
 ) -> tuple[Story, list[Comment]]:
     """One story + its comments, depth-first. Top-level comments in HN's ranked order (from
     Firebase); replies under them oldest first (ranking those costs a call per comment).
 
     `max_comments=0` = no cap. `max_depth=0` = top-level comments only, `1` = + direct replies,
-    `None` = unlimited. Comment and self-post text are plain (HTML stripped). `item_id` may be a
+    `None` = unlimited. `max_chars` stops before the comment that would take the comment text
+    past that many characters (0 = no cap; whole comments only). Comment and self-post text are plain (HTML stripped). `item_id` may be a
     pasted item URL (news.ycombinator.com/item?id=123).
     """
     item_id = parse_item_id(item_id)
@@ -433,7 +447,7 @@ def item(
     )
     children = data.get("children") or []
     comments: list[Comment] = []
-    _walk(children, 0, comments, max_comments, max_depth=max_depth)
+    _walk(children, 0, comments, max_comments, max_depth=max_depth, max_chars=max_chars)
     # true total, so a capped result is detectable (len(comments) < num_comments)
     story.num_comments = _count_comments(children)
     return story, comments

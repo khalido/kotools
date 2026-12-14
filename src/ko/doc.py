@@ -22,8 +22,17 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from liteparse import LiteParse
+if TYPE_CHECKING:  # liteparse's native extension loads on first parse: `ko fetch` imports this module
+    from liteparse import LiteParse
+
+
+def _liteparse(**kwargs) -> LiteParse:
+    from liteparse import LiteParse
+
+    return LiteParse(**kwargs)
+
 
 # Under this much usable native text, a page may have lost its text to an image or outlines. Raw
 # numbers before liteparse's `reasons`: `needs_ocr` fires on any page with a photo (126 of 132
@@ -89,7 +98,7 @@ def _hides_text(s) -> bool:
 
 def pages_needing_ocr(path: str | Path) -> set[int]:
     """1-based page numbers whose text layer is missing or unusable (`is_complex` converts Office files first)."""
-    stats = LiteParse(quiet=True, max_pages=_MAX_PAGES).is_complex(str(path))
+    stats = _liteparse(quiet=True, max_pages=_MAX_PAGES).is_complex(str(path))
     return {s.page_number for s in stats if s.full_page_image or s.is_garbled or (s.text_length < _MIN_PAGE_TEXT and _hides_text(s))}
 
 
@@ -121,7 +130,7 @@ def _lp(
     # as pages 1-1000, exit 0). ko wants the whole document; parse_pages checks it got it.
     url, workers = server  # ocr.running(): our OCR server, or (None, None) = liteparse's Tesseract
     via = {"ocr_server_url": url, "num_workers": workers} if url else {}
-    return LiteParse(
+    return _liteparse(
         ocr_enabled=ocr, target_pages=pages, password=password, quiet=True, max_pages=_MAX_PAGES, **fmt, **via
     )
 
@@ -208,7 +217,7 @@ def _page_images(path: Path, pages: list[int], password: str | None) -> dict[int
     """Page number -> rendered image, blank pages left out."""
     if not pages:
         return {}
-    shots = LiteParse(password=password, quiet=True).screenshot(str(path), page_numbers=pages)
+    shots = _liteparse(password=password, quiet=True).screenshot(str(path), page_numbers=pages)
     return {s.page_num: s.image_bytes for s in shots if not s.is_solid_fill}
 
 

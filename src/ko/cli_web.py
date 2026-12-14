@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -408,8 +409,11 @@ def exa_search(
     long: bool = typer.Option(False, "--long", "-l", help="fetch the full page text excerpt, not just highlights"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
-    """Semantic web search; each hit shows its query-relevant passages (--summary for a blurb,
-    --long for full text, --no-text for none). Alias: `ko websearch`."""
+    """Semantic web search (Exa); each hit shows its query-relevant passages (--summary for a blurb,
+    --long for full text, --no-text for none). Alias: `ko websearch`.
+
+    Live data too: news within minutes of publication, and structured pages from Exa's library (weather, transit, sports, markets, flights, events) at the top, e.g. `ko exa search "Sydney weather this weekend"`.
+    """
     if search_type is not None and search_type not in exa_mod.SEARCH_TYPES:
         _die(
             f"invalid --type {search_type!r}; choose one of: {', '.join(exa_mod.SEARCH_TYPES)}",
@@ -460,6 +464,43 @@ def exa_search(
         _emit_json(results)
         return
     _print_hits(results, long=long)
+
+
+@app.command("news", short_help="Recent news on a topic, newest first (Exa).", rich_help_panel=PANEL_WEB)
+def news(
+    topic: list[str] = typer.Argument(..., help="what the news is about, in plain words"),
+    days: int | None = typer.Option(None, "--days", "-d", min=1, help="how far back, in days (default 7)"),
+    n: int = typer.Option(10, "--n", "-n", help="max articles"),
+    as_json: bool = typer.Option(False, "--json", help="array of {url, title, published_date, highlights, …}, newest first"),
+) -> None:
+    """Recent news coverage of a topic: date, outlet, headline and the key passage, newest first.
+
+    `ko exa search` worded for news, limited to the last --days. e.g. `ko news Exa funding -d 2`
+    """
+    from urllib.parse import urlparse
+
+    q = " ".join(topic)
+    days = days or exa_mod.NEWS_DAYS  # the module owns the default; reading it at import would load Exa
+    results = exa_mod.news(q, days=days, n=n)
+    if note := exa_mod.cost_note():
+        typer.echo(note, err=True)
+    for notice in exa_mod.last_notices:
+        typer.echo(f"[exa notice] {notice}", err=True)
+    span = "the last day" if days == 1 else f"the last {days} days"
+    if not results:
+        _no_results(f"No news on '{q}' from {span}.", as_json)
+    typer.echo(f"[news: {len(results)} from {span}, newest first]", err=True)
+    if as_json:
+        _emit_json(results)
+        return
+    for r in results:
+        outlet = urlparse(r.url).netloc.removeprefix("www.")
+        title = " ".join((r.title or r.url).split())
+        typer.echo(f"{_fmt_day(r.published_date) or 'undated'}  {outlet}  {title}")
+        if r.highlights:
+            passage = " ".join(re.sub(r"(?m)^#+\s", "", r.highlights[0]).split())
+            typer.echo(f"  {passage[:240]}{'…' if len(passage) > 240 else ''}")
+        typer.echo(f"  {r.url}\n")
 
 
 @exa_app.command("get")
@@ -1004,6 +1045,9 @@ def hn_item(
     depth: int | None = typer.Option(
         None, "--depth", "-d", min=0, help="max reply depth (0 = top-level only, 1 = + direct replies)"
     ),
+    chars: int = typer.Option(
+        0, "--chars", min=0, help="stop at this many characters of comment text, whole comments only (0 = no cap)"
+    ),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """One story + its comment tree (as readable indented text, or `{story, comments}` JSON)."""
@@ -1011,7 +1055,7 @@ def hn_item(
         parsed_id = hn_mod.parse_item_id(item_id)
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
-    story, comments = hn_mod.item(parsed_id, max_comments=n, max_depth=depth)
+    story, comments = hn_mod.item(parsed_id, max_comments=n, max_depth=depth, max_chars=chars)
     if as_json:
         typer.echo(
             json.dumps(
@@ -1041,7 +1085,7 @@ def hn_item(
     toks = max(1, len(body) // 4)
     if len(comments) < story.num_comments:
         cap = f" (depth <= {depth})" if depth is not None else ""
-        hint = "--n/--depth" if depth is not None else "--n"
+        hint = "/".join(f for f, on in (("--n", True), ("--depth", depth is not None), ("--chars", chars)) if on)
         typer.echo(
             f"[showing {len(comments)} of {story.num_comments} comments{cap} · ~{toks:,} tokens — raise {hint} for more]",
             err=True,
@@ -1656,9 +1700,8 @@ def _flight_card(f) -> list[str]:
 
     status = f.status.replace("_", " ").capitalize()
     # lateness the card leads with: arrival's once known, else departure's
-    late = next((s.delay_min for s in (f.arrival, f.departure) if s.delay_min is not None), None)
-    if late and late > 0 and f.status != "cancelled":
-        status += f" · {late}m late"
+    if f.delay_min and f.delay_min > 0 and f.status != "cancelled":
+        status += f" · {f.delay_min}m late"
     day = _date.fromisoformat(f.date).strftime("%a %d %b") if f.date else ""
     head = "  ".join(x for x in (f.flight, f.airline.name or "", day, status) if x)
     places = " → ".join(f"{a.iata} {a.city or ''}".strip() for a in [f.legs[0].departure.airport] + [leg.arrival.airport for leg in f.legs])
@@ -1667,6 +1710,8 @@ def _flight_card(f) -> list[str]:
     lines = [head, route]
     if f.operated_by:
         lines.append(f"operated by {f.operated_by}")
+    if others := [c for c in f.codeshares if c != f.flight]:
+        lines.append(f"also sold as {', '.join(others)}")
     if f.diverted_to:
         lines.append(f"diverted to {f.diverted_to}")
     rows = [["", "", "sched", "est/actual", "term", "gate"]]
@@ -1675,43 +1720,130 @@ def _flight_card(f) -> list[str]:
             now = _flight_time(s.actual, f.date) + " actual" if s.actual else _flight_time(s.estimated, f.date)
             rows.append([label, s.airport.iata, _flight_time(s.scheduled, f.date), now, s.terminal or "—", s.gate or "—"])
     lines += _table(rows)
-    if f.arrival.baggage:
-        lines.append(f"baggage belt {f.arrival.baggage}")
+    if belt := f.legs[-1].arrival.baggage:
+        lines.append(f"baggage belt {belt}")
     return lines
 
 
-@app.command(
-    "flight",
-    short_help="Live flight status card: times, terminal, gate (OAG).",
+flight_app = _NetTyper(
+    help="Flights from Exa's live flight data ($0.001 a page; `EXA_API_KEY`).\n\n"
+    "ko flight EK414 [date] — one flight: every leg, gates, delays, baggage belt\n\n"
+    "ko flight SYD — the departures board, from 30 min ago to 3 hours ahead\n\n"
+    "ko flight board SYD tomorrow --from 6-9 --arrivals — another day or hours\n\n"
+    "ko flight trip SYD MEL [date] --nonstop — the flights between two places, nonstops with fares",
+)
+app.add_typer(
+    flight_app,
+    name="flight",
+    short_help="Flight status, airport boards, flights between places (Exa).",
     rich_help_panel=PANEL_EVERYDAY,
 )
-def flight(
-    args: list[str] = typer.Argument(..., metavar="CODE [DATE]", help="flight number (EK604, UAE604) and optional departure date: YYYY-MM-DD, today, tomorrow, yesterday"),
+
+
+def _flight_day(text: str | None, as_json: bool, airport: str | None = None):
+    """A day argument; today/tomorrow count from the airport's date when given (a board), else this machine's."""
+    from datetime import UTC, datetime
+
+    if not text:
+        return None
+    today = flight_mod._airport_today(airport, datetime.now(UTC)).date() if airport else datetime.now().date()
+    try:
+        return flight_mod.parse_date(text, today)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+
+
+def _flight_cost() -> None:
+    if flight_mod.spent:
+        typer.echo(f"[exa · ${flight_mod.spent:.3f}]", err=True)
+
+
+def _flight_json(result) -> None:
+    out = asdict(result)
+    out.pop("text", None)
+    _emit_json(out)
+
+
+@flight_app.command("status")
+def flight_status(
+    args: list[str] = typer.Argument(..., metavar="CODE [DATE]", help="flight number (EK414, QF8414 for a codeshare) and optional departure date: YYYY-MM-DD, today, tomorrow, yesterday"),
     as_json: bool = typer.Option(False, "--json", help="one JSON object (`[]` when there's no such flight)"),
 ) -> None:
-    """Flight status card: airports, scheduled/estimated/actual times in local time, terminal, gate (OAG).
+    """One flight's card: every leg, scheduled/estimated/actual local times, terminal, gate, baggage belt.
 
-    No date = the flight in progress or next to leave. e.g. `ko flight EK604 2026-11-20`
+    No date = the flight in progress or next to leave. Shortcut: `ko flight EK414`.
     """
-    from datetime import datetime
-
     if len(args) >= 2 and args[1].isdigit():  # `ko flight EK 604`
         args = [args[0] + args[1], *args[2:]]
     if len(args) > 2:
         _die(f"too many arguments: {' '.join(args[2:])}", as_json=as_json, code="usage")
     try:
-        flight_mod.parse_code(args[0])
-        on = flight_mod.parse_date(args[1], datetime.now().date()) if len(args) == 2 else None
+        carrier, _, _ = flight_mod.parse_code(args[0])
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
+    on = _flight_day(args[1] if len(args) == 2 else None, as_json)
     f = flight_mod.lookup(args[0], on)
+    _flight_cost()
     if f is None:
-        when = f"on {on}" if on else "between yesterday and tomorrow"
-        _no_results(f"No {args[0].upper()} {when} (OAG).", as_json)
+        when = f"on {on}" if on else "today or next"
+        hint = "; Exa knows flights by their IATA code (EK414, not UAE414)" if len(carrier) == 3 else ""
+        _no_results(f"No {args[0].upper()} {when}{hint}.", as_json)
     if as_json:
         _emit_json(f)
         return
     typer.echo("\n".join(_flight_card(f)))
+
+
+@flight_app.command("board")
+def flight_board(
+    airport: str = typer.Argument(..., help="IATA airport code, or several: SYD,WSI"),
+    day: str | None = typer.Argument(None, metavar="[DATE]", help="YYYY-MM-DD, today, tomorrow, yesterday (default: today there)"),
+    arrivals: bool = typer.Option(False, "--arrivals", "-a", help="arrivals instead of departures"),
+    hours: str | None = typer.Option(None, "--from", "-f", help="local hours, e.g. 6-9, 18:30-21, or 7 (three hours). Default: from 30 min ago for three hours today, the whole day otherwise"),
+    as_json: bool = typer.Option(False, "--json", help="one object: {title, summary, url, total, rows, notes}; rows keep Exa's columns"),
+) -> None:
+    """An airport's departures or arrivals: time, flight, airline, where, terminal/gate, status, codeshares.
+
+    Exa lists the first 100 in the window. Shortcut: `ko flight SYD`.
+    """
+    try:
+        codes = flight_mod.parse_airports(airport)
+        window = flight_mod.parse_hours(hours) if hours else None
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    b = flight_mod.board(codes, _flight_day(day, as_json, codes), arrivals=arrivals, hours=window)
+    _flight_cost()
+    if b is None:
+        _no_results(f"No board for {codes}{f' on {day}' if day else ''} (an unknown airport, or a day out of range).", as_json)
+    for note in b.notes:
+        typer.echo(f"[flight] {note}", err=True)
+    if as_json:
+        _flight_json(b)
+        return
+    typer.echo(b.text.rstrip())
+
+
+@flight_app.command("trip")
+def flight_trip(
+    origin: str = typer.Argument(..., help="IATA code(s) to fly from, e.g. SYD or SYD,WSI"),
+    dest: str = typer.Argument(..., help="IATA code(s) to fly to"),
+    day: str | None = typer.Argument(None, metavar="[DATE]", help="YYYY-MM-DD, today, tomorrow (default: today)"),
+    nonstop: bool = typer.Option(False, "--nonstop", "-n", help="nonstop only (these carry the lowest one-way economy fare seen, USD; ~ = an older price)"),
+    as_json: bool = typer.Option(False, "--json", help="one object: {title, summary, url, options: [{title, rows, notes}]}"),
+) -> None:
+    """The flights between two places on one day: nonstop or up to two stops, with times and layovers."""
+    try:
+        a, z = flight_mod.parse_airports(origin), flight_mod.parse_airports(dest)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
+    t = flight_mod.trip(a, z, _flight_day(day, as_json), nonstop=nonstop)
+    _flight_cost()
+    if t is None or not t.options:
+        _no_results(f"No flights {a} → {z}{f' on {day}' if day else ''}{' nonstop' if nonstop else ''}.", as_json)
+    if as_json:
+        _flight_json(t)
+        return
+    typer.echo(t.text.rstrip())
 
 
 # --- yt command (root-level) ---

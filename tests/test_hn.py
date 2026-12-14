@@ -409,3 +409,33 @@ def test_search_days_tag_and_comments(monkeypatch):
     ]
     monkeypatch.setattr(hn, "_get", lambda path, params: {"hits": hits})
     assert [s.id for s in hn.search("https://example.com/a", by_date=True)] == ["newer", "older"]
+
+
+def test_walk_stops_at_the_char_budget_whole_comments_only():
+    tree = [
+        {"id": 1, "author": "a", "text": "x" * 50, "children": [{"id": 2, "author": "b", "text": "y" * 40, "children": []}]},
+        {"id": 3, "author": "c", "text": "z" * 5, "children": []},
+    ]
+    out: list[hn.Comment] = []
+    hn._walk(tree, 0, out, limit=0, max_chars=60)
+    assert [c.author for c in out] == ["a"]  # b would overrun; the walk ends there, c isn't squeezed in
+    first: list[hn.Comment] = []
+    hn._walk(tree, 0, first, limit=0, max_chars=10)
+    assert [c.author for c in first] == ["a"]  # the first comment always goes in, never cut
+    assert first[0].text == "x" * 50
+
+
+def test_item_not_found_exits_1_under_json(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    def gone(item_id):
+        raise LookupError(f"HN item {item_id} not found")
+
+    monkeypatch.setattr(hn, "_tree", gone)
+    r = CliRunner().invoke(app, ["hn", "item", "999999999999", "--json", "-n", "40", "--depth", "1"])
+    assert r.exit_code == 1
+    assert r.stdout == "" and json.loads(r.stderr)["code"] == "not_found"  # AGENTS.md: errors on stderr

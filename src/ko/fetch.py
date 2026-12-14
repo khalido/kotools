@@ -168,6 +168,8 @@ _WALL_PHRASES = (
     "not a robot", "are you a robot", "verify you are human", "verify you are a human",
     "checking your browser", "just a moment", "enable javascript and cookies", "unusual traffic",
     "press & hold", "press and hold", "attention required", "access denied", "captcha",
+    "you have been blocked", "prevent this in the future",  # archive.today's reCAPTCHA page
+    "security checkpoint",  # Vercel's bot check (exa.ai, 2026-12-10)
 )
 _WALL_MAX_CHARS = 1500
 
@@ -444,13 +446,17 @@ def _wayback(url: str, date: str | None = None) -> Fetched:
     raw = httpx.get(
         f"https://web.archive.org/web/{ts}id_/{url}",
         headers=UA,
-        timeout=_ARCHIVE_TIMEOUT,
+        timeout=20,  # a 217 KB capture took 11.8 s (2026-12-10); still inside _RESCUE_DEADLINE
         follow_redirects=True,
     )
     raw.raise_for_status()
+    if raw.headers.get("x-archive-orig-cf-mitigated"):  # Wayback captured Cloudflare's challenge
+        raise RuntimeError(f"the Wayback snapshot of {url} is a Cloudflare challenge, not the page")
     text = _extract(raw.text, url)
     if not text:
         raise RuntimeError(f"Wayback snapshot of {url} yielded no extractable content")
+    if _walled(text):
+        raise RuntimeError(f"Wayback snapshot of {url} is a bot check, not the page")
     return Fetched(text=text, source="wayback", note=f"wayback snapshot {ts}")
 
 
@@ -458,27 +464,34 @@ def _archive_is(url: str) -> Fetched:
     """Latest archive.today snapshot → extracted text. Best-effort.
 
     archive.is renders JavaScript at capture time, so it catches hard paywalls
-    (SMH, NYT, FT) that the Wayback Machine misses. The catch: it gates
-    automated clients behind a CAPTCHA/429 from datacenter IPs — works from a
-    normal residential connection, may fail from a VM/server. We fail loud so
-    the caller can fall back to Wayback.
+    (SMH, NYT, FT) that the Wayback Machine misses. The catch: its capture pages
+    sit behind a reCAPTCHA for automated clients, served as a 200 (measured
+    2026-12-10 from a home connection too). So ask the captcha-free Memento
+    TimeMap on the .today host first: 404 = never captured, a cheap clean answer.
+    Then a captcha page (`g-recaptcha`) is "blocked", never the article.
     """
+    tm = httpx.head(f"https://archive.today/timemap/{url}", headers=UA, timeout=_ARCHIVE_TIMEOUT)
+    if tm.status_code == 404:
+        raise RuntimeError(f"no archive.today capture for {url}")
     # /newest/ redirects through the mirror chain to the most recent capture
     resp = httpx.get(
-        f"https://archive.ph/newest/{url}",
+        f"https://archive.li/newest/{url}",
         headers=UA,
         timeout=_ARCHIVE_TIMEOUT,
         follow_redirects=True,
     )
-    if resp.status_code == 429 or "captcha" in resp.text[:2000].lower():
+    head = resp.text[:4000].lower()  # the block page is tiny; a real capture may embed a reCAPTCHA form further down
+    if resp.status_code == 429 or "g-recaptcha" in head or "captcha" in head[:2000]:
         raise RuntimeError(
-            "archive.today blocked this request (CAPTCHA/rate-limit) — "
-            "common from datacenter IPs; try from a residential connection"
+            "archive.today has a capture but asked for a CAPTCHA (it does this to automated "
+            "clients, home connections included)"
         )
     resp.raise_for_status()
     text = _extract(resp.text, url)
     if not text:
         raise RuntimeError(f"no archive.today capture for {url}")
+    if _walled(text):  # a block page the checks above missed
+        raise RuntimeError("archive.today served a block page, not the capture")
     return Fetched(
         text=text, source="archive.is", note=f"archive.today snapshot ({resp.url})"
     )

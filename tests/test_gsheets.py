@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from ko import google_auth, gsheets
@@ -527,3 +529,156 @@ def test_get_info_on_public_sheet():
     assert info.id == SAMPLE_ID
     assert info.title
     assert isinstance(info.tabs, list)
+
+
+def test_style_requests_house_style():
+    rows = [["Title"], [], ["Item", "Notes"], ["Pump", "x" * 100]]
+    reqs, px = gsheets.style_requests(7, rows, header=3, widths=[90])
+    head = reqs[0]["repeatCell"]
+    assert head["range"] == {"sheetId": 7, "startRowIndex": 2, "endRowIndex": 3}
+    assert head["cell"]["userEnteredFormat"]["textFormat"]["bold"]
+    assert reqs[2]["updateSheetProperties"]["properties"]["gridProperties"]["frozenRowCount"] == 3
+    assert px == [90, gsheets.STYLE_MAX_PX]  # given width first, a long column capped for display
+    with pytest.raises(ValueError):
+        gsheets.style_requests(7, rows, header=0)
+
+
+def test_resolve_tabs_and_delete_gate(monkeypatch):
+    out = gsheets.resolve_tabs([{"repeatCell": {"range": {"sheetId": "Data"}}}, {"x": {"sheetId": 5}}], {"Data": 42})
+    assert out[0]["repeatCell"]["range"]["sheetId"] == 42 and out[1]["x"]["sheetId"] == 5
+    with pytest.raises(ValueError, match="no tab named 'Nope'"):
+        gsheets.resolve_tabs([{"a": {"sheetId": "Nope"}}], {"Data": 42})
+    sent = []
+    monkeypatch.setattr(gsheets, "batch_update", lambda sid, reqs: sent.append(reqs) or {"replies": []})
+    with pytest.raises(PermissionError, match="deleteSheet"):
+        gsheets.raw_batch("s", [{"deleteSheet": {"sheetId": 1}}])
+    with pytest.raises(ValueError, match="one-key objects"):
+        gsheets.raw_batch("s", {"requests": []})
+    gsheets.raw_batch("s", [{"deleteSheet": {"sheetId": 1}}], yes=True)
+    assert sent == [[{"deleteSheet": {"sheetId": 1}}]]
+
+
+def test_diff_rows_names_cells():
+    old = [["Item", "Status"], ["Pump", "Open"]]
+    new = [["Item", "Status"], ["Pump", "Done"], ["Valve", ""]]
+    got = [(c.cell, c.old, c.new) for c in gsheets.diff_rows("T", old, new)]
+    assert got == [("B2", "Open", "Done"), ("row 3", "(added)", "Valve")]
+
+
+def test_style_dropdown_covers_the_column_below_the_header():
+    reqs, _ = gsheets.style_requests(7, [["a", "b", "c"]], header=2, dropdowns={"C": ["Open", "Done"]})
+    v = reqs[-1]["setDataValidation"]
+    assert v["range"] == {"sheetId": 7, "startRowIndex": 2, "startColumnIndex": 2, "endColumnIndex": 3}
+    assert [x["userEnteredValue"] for x in v["rule"]["condition"]["values"]] == ["Open", "Done"]
+
+
+def test_diff_rows_an_inserted_row_is_one_change():
+    old = [["Item", "Status"], ["Pump", "Open"], ["Valve", "Done"]]
+    new = [["Item", "Status"], ["Motor", "Open"], ["Pump", "Open"], ["Valve", "Done"]]
+    got = [(c.cell, c.old, c.new) for c in gsheets.diff_rows("T", old, new)]
+    assert got == [("row 2", "(added)", "Motor | Open")]  # not every cell below it
+    removed = gsheets.diff_rows("T", old, [old[0], old[2]])
+    assert [(c.cell, c.new) for c in removed] == [("row 2", "(removed)")]
+
+
+def test_comments_map_anchors_to_cells(monkeypatch):
+    meta = {
+        "sheets": [{"properties": {"sheetId": 0, "title": "Lab"}, "commentAnchors": [
+            {"anchorId": "a1", "range": {"sheetId": 0, "startRowIndex": 3, "endRowIndex": 4, "startColumnIndex": 1, "endColumnIndex": 2}}]}],
+        "comments": [
+            {"commentId": "c1", "anchorId": "a1", "status": "OPEN", "headPost": {"author": {"displayName": "Ana"}, "createTime": "2026-12-13T01:00:00Z", "content": "check", "assigneeEmail": "ko@x.dev"},
+             "replies": [{"author": {"displayName": "KO"}, "createTime": "2026-12-13T02:00:00Z", "content": "done"}]},
+            {"commentId": "c2", "anchorId": "gone", "status": "RESOLVED", "headPost": {"content": "old"}},
+        ],
+    }
+
+    class Svc:
+        def spreadsheets(self):
+            return self
+
+        def get(self, **kw):
+            assert kw["commentsViewMode"] == "COMMENTS_VIEW_MODE_INCLUDED"
+            return type("R", (), {"execute": lambda self, num_retries=0: meta})()
+
+    monkeypatch.setattr(gsheets, "_svc", lambda write=False: Svc())
+    [c] = gsheets.comments("s")
+    assert (c.tab, c.cell, c.author, c.assignee, c.replies[0]["text"]) == ("Lab", "B4", "Ana", "ko@x.dev", "done")
+    assert len(gsheets.comments("s", resolved=True)) == 2
+
+
+class _Resp:
+    def __init__(self, status, body=b""):
+        self.status_code, self.content = status, body
+
+    def raise_for_status(self):
+        import requests
+
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} error")
+
+
+class _Session:
+    """Revision exports by revision id; a missing id answers 404."""
+
+    def __init__(self, by_rev):
+        self.by_rev = by_rev
+
+    def get(self, url, timeout):
+        rev = url.split("revision=")[1].split("&")[0]
+        return _Resp(200, self.by_rev[rev]) if rev in self.by_rev else _Resp(404)
+
+
+def _changes(monkeypatch, by_rev):
+    from datetime import datetime
+
+    import google.auth.transport.requests as gtr
+
+    from ko import google_auth
+
+    revs = [{"id": r, "modifiedTime": f"2026-12-1{i}T00:00:00Z", "lastModifyingUser": {"displayName": who}}
+            for i, (r, who) in enumerate([("1", "Ana"), ("2", "Ben"), ("3", "Cy")])]
+
+    class Drive:
+        def revisions(self):
+            return self
+
+        def list(self, **kw):
+            class R:
+                def execute(self, num_retries=0):
+                    return {"revisions": revs}
+            return R()
+
+    monkeypatch.setattr(google_auth, "service", lambda *a, **k: Drive())
+    monkeypatch.setattr(google_auth, "get_credentials", lambda *a, **k: None)
+    monkeypatch.setattr(gtr, "AuthorizedSession", lambda creds: _Session(by_rev))
+    monkeypatch.setattr(gsheets, "_tab_ids", lambda sid: {"Lab": 0})
+    return gsheets.changes("sid", since=datetime(2026, 12, 11, tzinfo=UTC))
+
+
+def test_changes_pairs_each_save_with_the_one_before(monkeypatch):
+    edits, notes = _changes(monkeypatch, {"1": b"a\n", "2": b"b\n", "3": b"b\nc\n"})
+    assert [(e.who, [(c.cell, c.old, c.new) for c in e.changes]) for e in edits] == [
+        ("Cy", [("row 2", "(added)", "c")]),
+        ("Ben", [("A1", "a", "b")]),
+    ]
+    assert notes == []
+
+
+def test_changes_never_diffs_against_a_copy_google_wouldnt_export(monkeypatch):
+    edits, notes = _changes(monkeypatch, {"2": b"b\n", "3": b"b\nc\n"})  # rev 1 answers 404
+    ben = edits[1]
+    assert ben.changes == [] and not ben.compared  # not "Ben added every row"
+    assert notes and "no earlier copy" in notes[0]
+
+
+def test_export_errors_are_sheets_errors_not_tracebacks():
+    import requests
+
+    class Down:
+        def get(self, url, timeout):
+            raise requests.ConnectionError("wifi")
+
+    with pytest.raises(gsheets.SheetsError, match="couldn't export"):
+        gsheets._export_csv(Down(), "sid", "7", 0)
+    with pytest.raises(gsheets.SheetsError, match="403"):
+        gsheets._export_csv(type("S", (), {"get": lambda self, url, timeout: _Resp(403)})(), "sid", "7", 0)

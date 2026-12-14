@@ -11,7 +11,7 @@ from ko.cli import app
 
 
 def _hit(url: str) -> exa.ExaResult:
-    return exa.ExaResult(url=url, title="A review", score=0.0, published_date=None, text=None,
+    return exa.ExaResult(url=url, title="A review", published_date=None, text=None,
                          highlights=["the verdict"])
 
 

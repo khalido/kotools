@@ -94,7 +94,8 @@ gsheets_app = _GoogleTyper(
         "Read & write Google Sheets (account from `ko google`). Reads: info / tabs / get / find. "
         "Writes (refuse to clobber non-empty cells unless --overwrite): set / put / "
         "header / add-tab / new / clear. Tab & bulk ops: dup-tab / delete-tab / "
-        "insert-rows / insert-cols / replace. Print: pdf."
+        "insert-rows / insert-cols / replace. Look: style, raw API: batch. History: changes. "
+        "Comments: comments / comment / reply. Print: pdf."
     ),
     no_args_is_help=True,
 )
@@ -164,13 +165,13 @@ gmail_draft_app = _GoogleTyper(
 gmail_app.add_typer(gmail_draft_app, name="draft")
 
 drive_app = _GoogleTyper(
-    help="Mirror a Drive folder locally (`ls`, `pull`) and push edits back in place (`push`); never deletes, refuses both-sides-changed.",
+    help="Find and list Drive folders (`find`, `ls`, `info`), mirror one locally (`pull`), push edits or one file (`push`), `mkdir`, `mv`; never deletes, refuses both-sides-changed. A folder is a URL, an id, or `root` (My Drive).",
     no_args_is_help=True,
 )
 app.add_typer(
     drive_app,
     name="drive",
-    short_help="Mirror a Google Drive folder locally (ls, pull, push).",
+    short_help="Google Drive: find, ls, info, pull, push, mkdir, mv.",
     rich_help_panel=PANEL_GOOGLE,
 )
 
@@ -643,6 +644,159 @@ def gsheets_header(
     typer.echo("header formatted", err=True)
 
 
+@gsheets_app.command("style")
+def gsheets_style(
+    spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    tab: str = typer.Argument(..., help="tab name"),
+    header: int = typer.Option(1, "--header", help="the header's row number; rows above it freeze with it"),
+    widths: str = typer.Option(None, "--widths", help="column widths in pixels from column A, e.g. 60,110,200 (the rest fit their text)"),
+    dropdown: list[str] = typer.Option(None, "--dropdown", help="a column's allowed values below the header, e.g. C=Open,Done (repeatable)"),
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """House style for a table: bold filled header, frozen to it, text wrapped, columns sized to fit, optional dropdowns. Anything else (colours, rules): `ko gsheets batch`."""
+    _set_account(account)
+    try:
+        px = [int(w) for w in widths.split(",")] if widths else None
+    except ValueError:
+        _die(f"--widths takes pixel numbers, e.g. 60,110,200 — got {widths!r}", code="usage")
+    drops = {}
+    for d in dropdown or []:
+        col, eq, vals = d.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z]{1,3}", col.strip()) or not vals.strip():
+            _die(f"--dropdown takes COLUMN=value,value, e.g. C=Open,Done — got {d!r}", code="usage")
+        drops[col.strip().upper()] = [v.strip() for v in vals.split(",") if v.strip()]
+    try:
+        done = gsheets_mod.style(gsheets_mod.resolve_sheet(spreadsheet_id), tab, header=header, widths=px, dropdowns=drops)
+    except ValueError as e:
+        _die(str(e), code="usage")
+    extra = "".join(f", dropdown {k}={','.join(v)}" for k, v in drops.items())
+    typer.echo(f"styled {tab}: header row {header} frozen, widths {','.join(map(str, done)) or 'none (empty tab)'}{extra}", err=True)
+
+
+@gsheets_app.command("batch")
+def gsheets_batch(
+    spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    requests: str = typer.Argument("-", help="a JSON file of batchUpdate requests, or - for stdin"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="allow delete* requests (deleteSheet, deleteRange, …); others run without it"),
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """Send Sheets API `spreadsheets.batchUpdate` requests as-is (the `requests` list, or the whole body); ko signs in, and `"sheetId": "Tab name"` works. Prints the API reply. Example: `echo '[{"setDataValidation": …}]' | ko gsheets batch <sheet>`."""
+    _set_account(account)
+    if requests != "-" and not Path(requests).is_file():
+        _die(f"no such file: {requests}", code="usage")
+    text = sys.stdin.read() if requests == "-" else Path(requests).read_text()
+    try:
+        body = json.loads(text)
+    except json.JSONDecodeError as e:
+        _die(f"requests aren't JSON: {e}", code="usage")
+    if isinstance(body, dict) and "requests" in body:
+        body = body["requests"]
+    try:
+        reply = gsheets_mod.raw_batch(gsheets_mod.resolve_sheet(spreadsheet_id), body, yes=yes)
+    except (ValueError, PermissionError) as e:
+        _die(str(e), code="usage")
+    _emit_json(reply)
+    typer.echo(f"sent {len(body)} request(s)", err=True)
+
+
+@gsheets_app.command("changes")
+def gsheets_changes(
+    spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    since: str = typer.Option("7d", "--since", help="how far back: 30m, 2h, 3d, 2w, or a date (YYYY-MM-DD)"),
+    n: int = typer.Option(10, "-n", "--n", help="newest saves to show (default 10)"),
+    tab: str = typer.Option(None, "--tab", help="one tab only (faster: each tab of each save is one export)"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="JSON list of edits instead of text"),
+) -> None:
+    """Who changed what, newest first: each save in Drive's history with what it changed (tab!cell: old → new; an added or removed row as one line)."""
+    from datetime import UTC, datetime, timedelta
+
+    _set_account(account)
+    m = re.fullmatch(r"(\d+)([mhdw])", since)
+    try:
+        unit = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
+        start = (datetime.now(UTC) - timedelta(**{unit[m[2]]: int(m[1])}) if m
+                 else datetime.fromisoformat(since).replace(tzinfo=datetime.now().astimezone().tzinfo))
+    except ValueError:
+        _die(f"--since takes 30m, 2h, 3d, 2w or YYYY-MM-DD, not {since!r}", code="usage", as_json=as_json)
+    try:
+        edits, notes = gsheets_mod.changes(gsheets_mod.resolve_sheet(spreadsheet_id), since=start, n=n, tab=tab)
+    except ValueError as e:
+        _die(str(e), code="usage", as_json=as_json)
+    for note in notes:
+        typer.echo(note, err=True)
+    if not edits:
+        _no_results(f"no saves since {start:%Y-%m-%d %H:%M}", as_json)
+    if as_json:
+        _emit_json([{"at": e.at, "who": e.who, "compared": e.compared, "changes": [c.__dict__ for c in e.changes]} for e in edits])
+        return
+    for e in edits:
+        local = datetime.fromisoformat(e.at).astimezone()
+        typer.echo(f"{local:%Y-%m-%d %H:%M}\t{e.who}\t" + (f"{len(e.changes)} change(s)" if e.changes else "no values changed (formatting, or a tab not compared)" if e.compared else "cells not checked"))
+        for c in e.changes[:50]:
+            where = f"{c.tab} {c.cell}" if c.cell.startswith("row ") else f"{c.tab}!{c.cell}"
+            typer.echo(f"  {where}: {_tsv_cell(c.old) or '(empty)'} → {_tsv_cell(c.new) or '(empty)'}")
+        if len(e.changes) > 50:
+            typer.echo(f"  … {len(e.changes) - 50} more (--json has them all)")
+
+
+@gsheets_app.command("comments")
+def gsheets_comments(
+    spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    resolved: bool = typer.Option(False, "--resolved", help="include resolved threads"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="JSON list (with ids, replies, quoted cell text)"),
+) -> None:
+    """Comment threads, oldest first: tab!cell, author, date, text, assignee, then replies indented. Open ones unless --resolved."""
+    _set_account(account)
+    found = gsheets_mod.comments(gsheets_mod.resolve_sheet(spreadsheet_id), resolved=resolved)
+    if not found:
+        _no_results("no open comments" if not resolved else "no comments", as_json)
+    if as_json:
+        _emit_json([c.__dict__ for c in found])
+        return
+    for c in found:
+        where = f"{c.tab}!{c.cell}" if c.cell else "(anchor gone)"
+        flag = f" → {c.assignee}" if c.assignee else ""
+        done = " [resolved]" if c.status == "RESOLVED" else ""
+        typer.echo(f"{where}\t{c.author}\t{c.at[:10]}\t{_tsv_cell(c.text)}{flag}{done}\t{c.id}")
+        for r in c.replies:
+            typer.echo(f"  {r['author']}\t{r['at'][:10]}\t{_tsv_cell(r['text'])}")
+
+
+@gsheets_app.command("comment")
+def gsheets_comment(
+    spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    cell: str = typer.Argument(..., help="one cell, e.g. 'Lab!B4'"),
+    text: str = typer.Argument(..., help="the comment (plain text, up to 2,048 characters); +email mentions someone"),
+    assign: str = typer.Option(None, "--assign", help="email to assign it to; Google emails them (mentions too, if they can open the sheet)"),
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """Comment on a cell, optionally assigned to someone to flag it; prints the comment id (for `reply`)."""
+    _set_account(account)
+    try:
+        cid = gsheets_mod.add_comment(gsheets_mod.resolve_sheet(spreadsheet_id), cell, text, assign=assign)
+    except ValueError as e:
+        _die(str(e), code="usage")
+    typer.echo(cid)
+    typer.echo(f"commented on {cell}" + (f", assigned to {assign}" if assign else ""), err=True)
+
+
+@gsheets_app.command("reply")
+def gsheets_reply(
+    spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
+    comment_id: str = typer.Argument(..., help="the thread's id (`ko gsheets comments` shows it)"),
+    text: str = typer.Argument(..., help="the reply"),
+    assign: str = typer.Option(None, "--assign", help="email to (re)assign the thread to"),
+    resolve: bool = typer.Option(False, "--resolve", help="resolve the thread with this reply"),
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """Reply to a comment thread; --resolve closes it."""
+    _set_account(account)
+    gsheets_mod.reply_comment(gsheets_mod.resolve_sheet(spreadsheet_id), comment_id, text, assign=assign, resolve=resolve)
+    typer.echo("replied" + (" and resolved" if resolve else ""), err=True)
+
+
 @gsheets_app.command("add-tab")
 def gsheets_add_tab(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
@@ -821,11 +975,15 @@ def gsheets_replace(
 @gsheets_app.command("new")
 def gsheets_new(
     title: str = typer.Argument(..., help="title for the new spreadsheet"),
+    folder: str = typer.Option(None, "--folder", help="Drive folder URL or id to create it in (default: the top of My Drive)"),
     account: str = _ACCOUNT_OPT,
 ) -> None:
     """Create a new spreadsheet; prints its ID (stdout) and URL (stderr)."""
     _set_account(account)
-    new_id = gsheets_mod.create_spreadsheet(title)
+    if folder:  # straight into the folder: create-then-move could strand it in My Drive
+        new_id = gdrive_mod.create_in(title, "application/vnd.google-apps.spreadsheet", folder)
+    else:
+        new_id = gsheets_mod.create_spreadsheet(title)
     typer.echo(new_id)
     typer.echo(f"https://docs.google.com/spreadsheets/d/{new_id}/edit", err=True)
 
@@ -1012,7 +1170,7 @@ def _resolve_folder(folder: str | None) -> str | None:
     return gdrive_mod.ensure_folder(folder)
 
 
-def _ask_tty(prompt: str, flag: str = "--force") -> bool:
+def _ask_tty(prompt: str, flag: str = "--force", as_json: bool = False) -> bool:
     """Yes/no from the controlling terminal — works even when stdin is piped Markdown. No TTY →
     exit 2 naming `flag` (AGENTS.md: non-TTY callers never hang); a typed "n" → False."""
     try:
@@ -1021,7 +1179,7 @@ def _ask_tty(prompt: str, flag: str = "--force") -> bool:
             tty.flush()
             return tty.readline().strip().lower() in ("y", "yes")
     except OSError:
-        _die(f"no TTY for confirmation — pass {flag}", code="usage")
+        _die(f"no TTY for confirmation — pass {flag}", code="usage", as_json=as_json)
 
 
 def _confirm_overwrite(target: str, new_md: str, force: bool) -> None:
@@ -1871,7 +2029,8 @@ def _drive_account(
 
 def _drive_file_row(f: gdrive_mod.DriveFile) -> dict:
     return {
-        "path": f.rel.as_posix(),
+        "path": f.rel.as_posix(),  # a "/" in a Drive name becomes "_" here; `name` is the real one
+        "name": f.name,
         "id": f.id,
         "mime": f.mime,
         "size": f.size,
@@ -1879,14 +2038,47 @@ def _drive_file_row(f: gdrive_mod.DriveFile) -> dict:
     }
 
 
+@drive_app.command("find")
+def drive_find(
+    name: list[str] = typer.Argument(..., help="words in the name (Drive matches word starts)"),
+    n: int = typer.Option(30, "-n", "--n", min=1, max=100, help="max results (default 30, max 100)"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="JSON list (adds url) instead of TSV"),
+) -> None:
+    """Find folders and files by name, folders first. TSV: kind, name, in folder, modified, id."""
+    _set_account(account)
+    q = " ".join(name).strip()
+    found = gdrive_mod.find(q, n=n)
+    if not found:
+        _no_results(f"nothing named like {q!r}", as_json)
+    if as_json:
+        _emit_json([{"kind": "folder" if f.folder else "file", "name": f.name, "parent": f.parent, "modified": f.modified.isoformat(), "id": f.id, "url": f.url, "mime": f.mime} for f in found])
+        return
+    for f in found:
+        typer.echo("\t".join(_tsv_cell(v) for v in ("folder" if f.folder else "file", f.name, f.parent, f"{f.modified:%Y-%m-%d}", f.id)))
+
+
 @drive_app.command("ls")
 def drive_ls(
-    folder: str = typer.Argument(..., help="Drive folder URL or id"),
+    folder: str = typer.Argument(..., help="Drive folder URL, id, or `root` (My Drive)"),
+    top: bool = typer.Option(False, "-1", "--top", help="this folder only, subfolders included (ending in /)"),
     account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="JSON list instead of TSV"),
 ) -> None:
-    """List every file under a folder, recursively. TSV: path, size, modified, id."""
+    """List every file under a folder, recursively; `-1` for one level. TSV: path, size, modified, id."""
     _set_account(account)
+    if top:
+        items = gdrive_mod.children(folder)
+        if not items:
+            _no_results("folder is empty", as_json)
+        if as_json:
+            _emit_json([{**_drive_file_row(f), "path": f.name + ("/" if f.mime == gdrive_mod.FOLDER_MIME else "")} for f in items])
+            return
+        for f in items:
+            is_dir = f.mime == gdrive_mod.FOLDER_MIME
+            size = "-" if f.size is None else str(f.size)
+            typer.echo(f"{f.rel.as_posix() + ('/' if is_dir else '')}\t{size}\t{f.modified:%Y-%m-%d}\t{f.id}")
+        return
     tree = gdrive_mod.walk(folder)
     for f in tree.unsupported:
         typer.echo(f"skipped {f.rel.as_posix()} ({f.mime.rsplit('.', 1)[-1]}: no export)", err=True)
@@ -1947,8 +2139,16 @@ def drive_pull(
         f"{verb} {len(res.added)} new + {len(res.updated)} changed, {len(res.skipped)} unchanged"
         f" → {dest}"
     )
+    if dry_run and (todo := res.added + res.updated):
+        size = sum(f.size or 0 for f in todo)
+        natives = sum(f.size is None for f in todo)
+        summary += f" ({size / 1e6:.1f} MB" + (f" + {natives} Google file(s), size unknown until exported" if natives else "") + ")"
+    if res.local_edits:
+        summary += f"; {len(res.local_edits)} local edit(s) kept (`ko drive push` sends them)"
     if res.conflicts:
         summary += f"; {len(res.conflicts)} conflict(s) left alone — --force lets Drive win"
+    if res.duplicates:
+        summary += f"; {len(res.duplicates)} skipped: same name as another file, case ignored — rename one in Drive"
     payload = {
         "dest": str(dest),
         **{k: [f.rel.as_posix() for f in getattr(res, k)] for k in ("added", "updated", "skipped", "conflicts", "local_edits", "duplicates", "unsupported")},
@@ -1973,16 +2173,21 @@ def _push_rows(res: gdrive_mod.PushResult) -> tuple[list[tuple[str, str]], dict]
 
 @drive_app.command("push")
 def drive_push(
-    src: Path = typer.Argument(..., help="local dir (pulled before, or a fresh dir + FOLDER)"),
-    folder: str = typer.Argument(None, help="Drive folder URL/id (default: the dir's manifest)"),
+    src: Path = typer.Argument(..., help="local dir (pulled before, or a fresh dir + FOLDER), or one file"),
+    folder: str = typer.Argument(None, help="Drive folder URL/id (default: the dir's manifest); for one file, a folder or the file to replace"),
     dry_run: bool = typer.Option(False, "--dry-run", "-n", help="show the plan; upload nothing"),
     force: bool = typer.Option(False, "--force", help="on conflicts, local wins (else nothing uploads)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required without a TTY)"),
     account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(False, "--json", help="JSON result instead of TSV"),
 ) -> None:
-    """Upload local changes: new files created, changed ones updated in place (same id + sharing); refuses both-sides-changed unless --force."""
+    """Upload local changes: new files created, changed ones updated in place (same id + sharing); refuses both-sides-changed unless --force. One file: `ko drive push report.pdf <folder>` adds it, or replaces the file of that name in place."""
     _set_account(account)
+    if not src.exists():
+        _die(f"{src} doesn't exist", code="usage", as_json=as_json)
+    if src.is_file():
+        _push_one(src, folder, dry_run=dry_run, yes=yes, as_json=as_json)
+        return
     plan = gdrive_mod.push(src, folder, dry_run=True, force=force)
     rows, payload = _push_rows(plan)
     n = len(plan.created) + len(plan.updated)
@@ -1995,11 +2200,98 @@ def drive_push(
     if not yes:
         for action, path in rows:
             typer.echo(f"{action}\t{path}", err=True)
-        if not _ask_tty(f"Upload {n} file(s) to Drive? [y/N] ", "--yes"):
+        if not _ask_tty(f"Upload {n} file(s) to Drive? [y/N] ", "--yes", as_json):
             _die("aborted — nothing uploaded (pass --yes to skip this check)", code="aborted", as_json=as_json)
     res = gdrive_mod.push(src, folder, force=force)
     rows, payload = _push_rows(res)
     _emit_sync(rows, f"uploaded {len(res.created)} new + {len(res.updated)} changed", as_json, payload)
+
+
+def _push_one(src: Path, target: str | None, *, dry_run: bool, yes: bool, as_json: bool) -> None:
+    if not target:
+        _die("one file needs a target: a Drive folder, or the file to replace", code="usage", as_json=as_json)
+    plan = gdrive_mod.plan_push_file(src, target)
+    if plan.file_id:
+        what = f"replace {plan.name} in {plan.folder} with {plan.path.name} (owner {plan.owner}, last edit {plan.modified})"
+    else:
+        what = f"add {plan.path.name} to {plan.folder}"
+    payload = {"action": "replace" if plan.file_id else "create", "name": plan.path.name, "folder": plan.folder,
+               "id": plan.file_id, "owner": plan.owner or None, "modified": plan.modified or None}
+    if dry_run:
+        _emit_sync([], f"would {what}", as_json, payload)
+        return
+    if not yes and not _ask_tty(f"{what[0].upper()}{what[1:]}? [y/N] ", "--yes", as_json):
+        _die("aborted — nothing uploaded (pass --yes to skip this check)", code="aborted", as_json=as_json)
+    done = gdrive_mod.push_file(plan)
+    payload["id"] = done["id"]
+    if as_json:
+        _emit_json(payload)
+    else:
+        typer.echo(done["id"])
+    typer.echo(("replaced " if plan.file_id else "added ") + f"{plan.path.name} in {plan.folder}", err=True)
+
+
+@drive_app.command("info")
+def drive_info(
+    item: str = typer.Argument(..., help="file or folder URL or id"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="one JSON object instead of lines"),
+) -> None:
+    """A file's or folder's name, folder path, owner, last edit, link, and who has access."""
+    _set_account(account)
+    i = gdrive_mod.info(item)
+    if as_json:
+        _emit_json({**i.__dict__})
+        return
+    for k, v in (("name", i.name), ("path", i.path), ("owner", i.owner), ("edited", i.modified), ("url", i.url), ("id", i.id)):
+        typer.echo(f"{k}\t{v}")
+    for a in i.access:
+        typer.echo(f"access\t{a['role']}\t{a['who']}")
+    if not i.access:
+        typer.echo("sharing hidden: only owners and editors can see it", err=True)
+
+
+@drive_app.command("mkdir")
+def drive_mkdir(
+    name: str = typer.Argument(..., help="folder name"),
+    parent: str = typer.Argument("root", help="parent folder URL or id (default: the top of My Drive)"),
+    account: str = _ACCOUNT_OPT,
+) -> None:
+    """Make a folder, or find the one already there by that name; prints its id."""
+    _set_account(account)
+    fid, created = gdrive_mod.make_folder(name, parent)
+    typer.echo(fid)
+    typer.echo(f"{'created' if created else 'already there'}: https://drive.google.com/drive/folders/{fid}", err=True)
+
+
+@drive_app.command("mv")
+def drive_mv(
+    items: list[str] = typer.Argument(..., help="files or folders (URL or id; `ko drive find` / `ls` give ids), then the target folder"),
+    dry_run: bool = typer.Option(False, "--dry-run", "-n", help="show the plan; move nothing"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required without a TTY)"),
+    account: str = _ACCOUNT_OPT,
+    as_json: bool = typer.Option(False, "--json", help="JSON result instead of TSV"),
+) -> None:
+    """Move files or folders into a folder; ids and links stay the same, sharing becomes the target folder's. Example: `ko drive mv <id> <id> <folder>`."""
+    _set_account(account)
+    if len(items) < 2:
+        _die("give at least one file and a target folder", code="usage", as_json=as_json)
+    *what, folder = items
+    plan = gdrive_mod.plan_move(what, folder)
+    target, moves = plan.folder, plan.moves
+    rows = [("already-there" if m.already else "move", f"{m.name}\t{m.src} → {target}") for m in moves]
+    todo = [m for m in moves if not m.already]
+    payload = {"target": target, "moves": [{"id": m.id, "name": m.name, "from": m.src, "already": m.already} for m in moves]}
+    if dry_run or not todo:
+        _emit_sync(rows, f"would move {len(todo)} item(s) to {target}" if dry_run else "nothing to move", as_json, payload)
+        return
+    if not yes:
+        for action, line in rows:
+            typer.echo(f"{action}\t{line}", err=True)
+        if not _ask_tty(f"Move {len(todo)} item(s) to {target}? They take on its sharing. [y/N] ", "--yes", as_json):
+            _die("aborted — nothing moved (pass --yes to skip this check)", code="aborted", as_json=as_json)
+    gdrive_mod.move(plan)
+    _emit_sync(rows, f"moved {len(todo)} item(s) to {target}", as_json, payload)
 
 
 # --- contacts commands ---

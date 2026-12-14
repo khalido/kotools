@@ -80,7 +80,9 @@ def exa_search(
     relevant to the query, sized by relevance (~2,500 chars a result on average). Highlights
     are for TRIAGE and facts: to read a page in full, pass its URL to exa_get or fetch_url.
     `text` and `summary` come back null here by design. Results cover all time and all
-    categories unless you narrow them. When Exa changed the search (a `site:` or quoted
+    categories unless you narrow them. It is live: news is searchable within minutes, and
+    questions about weather, transit, sports, markets, flights or events get a structured page
+    from Exa's library (a table, generated from data, no LLM) at the top. When Exa changed the search (a `site:` or quoted
     phrase matched nothing, so it was dropped), you get {"notices": [...], "results": [...]}
     instead: the results did not honour that restriction.
 
@@ -620,8 +622,8 @@ def book_lookup(title: str, n: int = 5) -> dict:
 
 
 # --- command allowlist: a tool is offered only when the ko command it mirrors is enabled ---
-# (`[commands] only` in config.toml; config.command_enabled owns the answer). `files` has no
-# command twin: it belongs to `ko ai` itself. tests/test_commands_only.py checks every tool is here.
+# (`[commands] enabled` in config.toml; config.command_enabled owns the answer). `files` has no
+# command twin: it belongs to `ko ai` itself. tests/test_commands_enabled.py checks every tool is here.
 TOOL_COMMAND = {
     "exa_search": "exa", "exa_get": "exa", "fetch_url": "fetch", "reddit_search": "reddit",
     "arxiv_search": "arxiv", "arxiv_fetch": "arxiv",

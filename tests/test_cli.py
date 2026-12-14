@@ -514,7 +514,7 @@ def test_doctor_json_shape(monkeypatch):
     r = CliRunner().invoke(app, ["doctor", "--json"])
     assert r.exit_code == 0, r.output
     data = json.loads(r.stdout)
-    assert set(data) == {"tools", "settings", "dirs", "models", "config_error", "commands_only", "online"}
+    assert set(data) == {"tools", "settings", "dirs", "models", "config_error", "enabled_commands", "online"}
     assert data["online"] is False
     assert data["tools"] and all(t["tool"] and t["status"] for t in data["tools"])
     assert {s["name"] for s in data["settings"]} >= {"llm model", "google account"}
@@ -731,6 +731,32 @@ def test_cli_import_keeps_domain_modules_lazy():
         "ko.dirs",
     }
     assert eager <= allowed, f"unexpected eager imports on `import ko.cli`: {sorted(eager - allowed)}"
+
+
+HEAVY = ("googleapiclient", "google.auth", "google_auth_oauthlib", "google.genai", "openai", "pydantic_ai",
+         "liteparse", "exa_py", "weasyprint", "xdk")
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["hn", "--help"], ["fetch", "--help"], ["flight", "--help"]])
+def test_commands_load_no_heavy_sdk_until_used(argv):
+    """Guardrail: a `ko` run, and the modules `ko hn`/`ko fetch` import, load none of the heavy SDKs.
+    chota calls ko many times an hour on a Pi; Google's errors module cost every command 21 ms and
+    liteparse every `ko fetch` 47 ms until 2026-12-10. A real run would need the network, so this
+    runs `--help` through main() and imports the command modules."""
+    import subprocess
+    import sys
+
+    code = (
+        "import json, sys\n"
+        f"sys.argv = ['ko', *{argv!r}]\n"
+        "import ko.fetch, ko.hn, ko.google_auth, ko.doc, ko.flight\n"
+        "from ko.cli import main\n"
+        "try:\n    main()\nexcept SystemExit:\n    pass\n"
+        f"print(json.dumps(sorted(h for h in {HEAVY!r} if h in sys.modules)), file=sys.stderr)\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    loaded = json.loads(r.stderr.strip().splitlines()[-1])
+    assert loaded == [], f"`ko {' '.join(argv)}` loaded {loaded}"
 
 
 def test_root_commands_have_panel_and_one_line_short_help():

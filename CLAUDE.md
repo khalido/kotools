@@ -15,7 +15,8 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 ## Commands (one line each — details in `--help`)
 | Command | What |
 |---|---|
-| `exa search\|get` (`websearch`/`webfetch`) | semantic web search + URL→markdown |
+| `exa search\|get` (`websearch`/`webfetch`) | semantic web search + URL→markdown; live news and Exa's library pages (weather, transit, sports, markets, flights) |
+| `news <topic>` | recent news, newest first (`--days`, default 7): an Exa search worded for news with a hard date floor |
 | `reddit <keywords>\|<url>` | Reddit search + threads (official app-only OAuth); also `ko fetch`'s Reddit route |
 | `llms <site\|pkg\|repo\|dir>` | a target's `/llms.txt`; a directory probes every dependency |
 | `fetch <url>...` | URL→markdown, deterministic routing (arxiv/yt/pdf/doi/reddit/wikipedia/walls→archives); alias `webfetch` |
@@ -27,9 +28,9 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `doc <file>` | PDF/Office/image → text (liteparse); pages with no text layer OCR'd via `ocr` (DeepSeek on the gateway; stops first over 50 pages or $0.25; `-e vision` free on a Mac) |
 | `ocr serve` | liteparse OCR server on 127.0.0.1:8828 for other projects (`--ocr-server-url`) |
 | `pdf <file.md>` (`md-to-pdf`) | markdown → print-ready PDF; styles + brand.yml |
-| `gsheets ...` | Sheets read+write, OAuth, learned name aliases |
+| `gsheets ...` | Sheets read+write, OAuth, learned name aliases; `style` (house table style), `batch` (raw batchUpdate requests, tab names allowed), `changes` (who edited which cells, from revisions), `comments`/`comment`/`reply` (cell comments, `--assign` flags a person) |
 | `gdocs ...` (`gd`) | Markdown ↔ Google Docs, tabs, comments |
-| `drive ls\|pull\|push` | mirror a Drive folder locally, push edits back in place; manifest-based conflict detection |
+| `drive find\|ls\|info\|pull\|push\|mkdir\|mv` | find folders by name, list (`-1` one level, `root` = My Drive), owner + access, mirror locally, push edits or one file (replaces in place), make folders, move; manifest-based conflict detection |
 | `cal ...` | agenda merged across all Google accounts; `cal use` sets where `cal add` lands (apart from the mail default) |
 | `google auth\|use\|accounts\|rename\|logout` | the one way to sign in / pick Google accounts (short tags, `-a <tag>`) |
 | `gmail ...` | thread-first read + attachments + drafts; replies go to a thread (send opt-in, gated) |
@@ -43,7 +44,7 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 | `tt ...` (`todo`) | TickTick read+write |
 | `tv <title>` (`movie` = `--movie`) | movie/TV + AU watch providers; `-r` adds critics' reviews (Exa) |
 | `book <title>` | which book (Open Library) + critical reviews (Exa) |
-| `flight <code> [date]` | flight status card: airports, local sched/est/actual times, terminal, gate (OAG free tier, cached 5 min) |
+| `flight <code>\|<airport>\|trip` | Exa's flight library ($0.001 a page): status card for every leg (`ko flight EK414`), an airport's board from 30 min ago (`ko flight SYD`, `board --from 6-9 -a`), flights between two places with fares (`trip SYD MEL -n`); OAG falls back for the card |
 | `brief [--raw]` | morning brief: gather + one cheap-model synthesis |
 | `publish ...` | folder → Cloudflare Worker (`new`/`preview`/`rm`/`list`) |
 | `ai "<prompt>"` | the one agent: all toolsets + memory, loads research/code/watch how-tos on demand, basic tier (`-m` for hard questions) |
@@ -63,7 +64,7 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 - **One file per domain.** No shared `utils/` until three callers exist.
 
 ## Stack
-Python 3.15, `uv`, `ruff`, `pytest`, `typer`. Module-local dataclasses; `@lru_cache` singletons. Lint with `ruff check`. Don't run `ruff format`: the repo isn't formatted with it, so one run rewrites 43 files (adopting it is an open call, `docs/handover.md`).
+Python 3.15, `uv`, `ruff`, `pytest`, `typer`. Module-local dataclasses; `@lru_cache` singletons. Heavy SDKs (Google, LLM, liteparse, Exa) are imported inside the function that uses them: chota calls `ko` many times an hour on a Pi. `test_commands_load_no_heavy_sdk_until_used` guards it; time startup with `hyperfine -N --warmup 5 '.venv/bin/ko hn --help'`. Lint with `ruff check`. Don't run `ruff format`: the repo isn't formatted with it, so one run rewrites 43 files (adopting it is an open call, `docs/handover.md`).
 
 ## Adding a subcommand
 1. `src/ko/<thing>.py` — thin SDK wrapper + dataclass results

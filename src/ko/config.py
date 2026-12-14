@@ -108,28 +108,30 @@ def get(section: str, key: str, default=None):
     return (_data().get(section) or {}).get(key, default)
 
 
-# --- command allowlist: `[commands] only = [...]` registers just those commands ---
+# --- command allowlist: `[commands] enabled = [...]` registers just those commands ---
 # For focus, not security: a box that runs a few read-only commands (the family Pi) shows its
 # agents only those. `doctor` and `logs` stay so the box can still explain itself.
 ALWAYS_ON = frozenset({"doctor", "logs"})
 
 
-def commands_only() -> frozenset[str] | None:
-    """The configured allowlist plus ALWAYS_ON, or None when `[commands] only` is unset (everything)."""
-    only = get("commands", "only")
+def enabled_commands() -> frozenset[str] | None:
+    """The configured allowlist plus ALWAYS_ON, or None when `[commands] enabled` is unset (everything)."""
+    if get("commands", "only") is not None:
+        raise ConfigError(f"{config_dir() / 'config.toml'}: [commands] only is now [commands] enabled; rename the key")
+    only = get("commands", "enabled")
     if only is None:
         return None
     if not isinstance(only, list) or not all(isinstance(n, str) for n in only):
         raise ConfigError(
-            f"{config_dir() / 'config.toml'}: [commands] only must be a list of command names, "
-            'e.g. only = ["hn", "fetch"]'
+            f"{config_dir() / 'config.toml'}: [commands] enabled must be a list of command names, "
+            'e.g. enabled = ["hn", "fetch"]'
         )
     return frozenset(only) | ALWAYS_ON
 
 
 def command_enabled(name: str) -> bool:
     """Is top-level command `name` enabled? The one answer every consumer (CLI, ko ai, MCP) uses."""
-    allow = commands_only()
+    allow = enabled_commands()
     return allow is None or name in allow
 
 

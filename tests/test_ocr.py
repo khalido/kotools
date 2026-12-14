@@ -101,7 +101,7 @@ def test_parse_pages_points_liteparse_at_the_server(tmp_path, monkeypatch):
         def parse(self, path):
             return NS(pages=[NS(page_num=1, page_label=None, text="t", markdown="t")], total_pages=1)
 
-    monkeypatch.setattr(doc, "LiteParse", FakeLP)
+    monkeypatch.setattr(doc, "_liteparse", FakeLP)
     monkeypatch.setattr(ocr, "reader", lambda name: lambda img: [])
     doc.parse_pages(f, engine="vision")
     assert got["ocr_enabled"] and got["ocr_server_url"].startswith("http://127.0.0.1:") and got["num_workers"]
@@ -188,7 +188,7 @@ def _fake_doc(monkeypatch, texts, need):
         def screenshot(self, path, page_numbers):
             return [NS(page_num=n, image_bytes=str(n).encode(), is_solid_fill=False) for n in page_numbers]
 
-    monkeypatch.setattr(doc, "LiteParse", FakeLP)
+    monkeypatch.setattr(doc, "_liteparse", FakeLP)
     monkeypatch.setattr(doc, "pages_needing_ocr", lambda p: need)
     monkeypatch.setattr(ocr, "Model", FakeModel)
 
@@ -239,7 +239,7 @@ def _fake_local_ocr(monkeypatch, native, ocred, blank=()):
         def screenshot(self, path, page_numbers):
             return [NS(page_num=n, image_bytes=str(n).encode(), is_solid_fill=n in blank) for n in page_numbers]
 
-    monkeypatch.setattr(doc, "LiteParse", FakeLP)
+    monkeypatch.setattr(doc, "_liteparse", FakeLP)
     monkeypatch.setattr(doc, "pages_needing_ocr", lambda p: {1, 2, 3})
     monkeypatch.setattr(ocr, "reader", lambda name: lambda img: [])
     monkeypatch.setattr(ocr, "Model", FakeModel)

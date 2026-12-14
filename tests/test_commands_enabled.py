@@ -1,4 +1,4 @@
-"""`[commands] only` allowlist: config owner, CLI pruning, ko ai tool gating, help output."""
+"""`[commands] enabled` allowlist: config owner, CLI pruning, ko ai tool gating, help output."""
 
 from __future__ import annotations
 
@@ -33,21 +33,21 @@ def _fresh_config():
 
 def test_no_section_enables_everything(monkeypatch, tmp_path):
     _with_config(monkeypatch, tmp_path, "[llm]\n")
-    assert config.commands_only() is None
+    assert config.enabled_commands() is None
     assert config.command_enabled("gmail")
 
 
 def test_allowlist_adds_always_on(monkeypatch, tmp_path):
-    _with_config(monkeypatch, tmp_path, '[commands]\nonly = ["hn", "fetch"]\n')
-    assert config.commands_only() == {"hn", "fetch", "doctor", "logs"}
+    _with_config(monkeypatch, tmp_path, '[commands]\nenabled = ["hn", "fetch"]\n')
+    assert config.enabled_commands() == {"hn", "fetch", "doctor", "logs"}
     assert config.command_enabled("hn") and config.command_enabled("doctor")
     assert not config.command_enabled("gmail")
 
 
 def test_allowlist_must_be_a_list_of_names(monkeypatch, tmp_path):
-    _with_config(monkeypatch, tmp_path, '[commands]\nonly = "hn"\n')
+    _with_config(monkeypatch, tmp_path, '[commands]\nenabled = "hn"\n')
     with pytest.raises(config.ConfigError, match="list of command names"):
-        config.commands_only()
+        config.enabled_commands()
 
 
 # --- CLI pruning, on a throwaway app (the real one is module-global) ---
@@ -91,9 +91,9 @@ def test_prune_rejects_an_alias_in_place_of_its_command():
 
 
 def test_empty_allowlist_keeps_only_always_on(monkeypatch, tmp_path):
-    _with_config(monkeypatch, tmp_path, "[commands]\nonly = []\n")
+    _with_config(monkeypatch, tmp_path, "[commands]\nenabled = []\n")
     root = _toy()
-    _prune_commands(root, config.commands_only())
+    _prune_commands(root, config.enabled_commands())
     assert _names(root) == {"doctor"}  # the toy has no `logs`
 
 
@@ -120,7 +120,7 @@ def test_every_gated_tool_maps_to_a_real_command():
 
 
 def test_gated_drops_tools_of_disabled_commands(monkeypatch, tmp_path):
-    _with_config(monkeypatch, tmp_path, '[commands]\nonly = ["hn"]\n')
+    _with_config(monkeypatch, tmp_path, '[commands]\nenabled = ["hn"]\n')
     keep = _toolsets.gated(_toolsets.news).filter_func
     drop = _toolsets.gated(_toolsets.web).filter_func
     assert keep(None, ToolDefinition(name="hn_top"))
@@ -145,19 +145,21 @@ def test_help_without_allowlist_lists_everything(tmp_path):
 
 
 def test_help_with_allowlist_lists_only_those(tmp_path):
-    toml = '[commands]\nonly = ["hn", "fetch"]\n'
+    toml = '[commands]\nenabled = ["hn", "fetch"]\n'
     out = _ko(tmp_path, toml, "--help")
     assert out.returncode == 0, out.stderr
     for name in ("hn", "fetch", "doctor", "logs"):
         assert f" {name} " in out.stdout
     for name in ("gmail", "tt", "drive", "exa", "ai"):
         assert f" {name} " not in out.stdout
-    gone = _ko(tmp_path, toml, "gmail")
-    assert gone.returncode == 2 and "No such command" in gone.stderr
+    gone = _ko(tmp_path, toml, "gmail")  # turned off, not unknown: an agent mustn't take it for a typo
+    assert gone.returncode == 1 and "ko gmail is turned off on this machine" in gone.stderr
+    assert "lists doctor, fetch, hn, logs" in gone.stderr
+    assert _ko(tmp_path, toml, "nosuch").returncode == 2  # a real typo is still Typer's
 
 
 def test_unknown_allowlist_name_fails_at_startup(tmp_path):
-    out = _ko(tmp_path, '[commands]\nonly = ["hn", "gmial"]\n', "hn", "--help")
+    out = _ko(tmp_path, '[commands]\nenabled = ["hn", "gmial"]\n', "hn", "--help")
     assert out.returncode == 1
     assert "unknown command(s) gmial" in out.stderr
 
@@ -167,7 +169,7 @@ def test_a_real_run_offers_only_enabled_tools(monkeypatch, tmp_path):
     from pydantic_ai.messages import ModelResponse, TextPart
     from pydantic_ai.models.function import FunctionModel
 
-    _with_config(monkeypatch, tmp_path, '[commands]\nonly = ["hn"]\n')
+    _with_config(monkeypatch, tmp_path, '[commands]\nenabled = ["hn"]\n')
     offered: set[str] = set()
 
     def model(messages, info):
@@ -177,3 +179,12 @@ def test_a_real_run_offers_only_enabled_tools(monkeypatch, tmp_path):
     agent = Agent(FunctionModel(model), toolsets=[_toolsets.gated(_toolsets.web), _toolsets.gated(_toolsets.news)])
     agent.run_sync("hi")
     assert "hn_top" in offered and "exa_search" not in offered and "fetch_url" not in offered
+
+
+def test_old_only_key_fails_loud(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text('[commands]\nonly = ["hn"]\n')
+    monkeypatch.setenv("KO_CONFIG_DIR", str(tmp_path))
+    config._data.cache_clear()
+    with pytest.raises(config.ConfigError, match="now \\[commands\\] enabled"):
+        config.enabled_commands()
+    config._data.cache_clear()

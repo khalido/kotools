@@ -184,13 +184,50 @@ def test_pdf_name_sanitized():
     assert fetch._pdf_name("https://x.com/") == "download.pdf"
 
 
-def test_archive_is_detects_captcha_block(monkeypatch):
-    def fake_get(url, **kw):
-        return httpx.Response(429, text="<html>please solve the CAPTCHA</html>")
+def _archive(monkeypatch, timemap: int, page: httpx.Response):
+    monkeypatch.setattr(fetch.httpx, "head", lambda url, **kw: httpx.Response(timemap))
+    monkeypatch.setattr(fetch.httpx, "get", lambda url, **kw: page)
 
-    monkeypatch.setattr(fetch.httpx, "get", fake_get)
-    with pytest.raises(RuntimeError, match="blocked"):
+
+def test_archive_is_no_capture_is_the_timemap_404(monkeypatch):
+    _archive(monkeypatch, 404, httpx.Response(500))  # the capture page is never asked for
+    with pytest.raises(RuntimeError, match="no archive.today capture"):
+        fetch._archive_is("https://example.com/never")
+
+
+def test_archive_is_detects_captcha_block(monkeypatch):
+    _archive(monkeypatch, 200, httpx.Response(429, text="<html>please solve the CAPTCHA</html>"))
+    with pytest.raises(RuntimeError, match="CAPTCHA"):
         fetch._archive_is("https://example.com/paywalled")
+
+
+def test_archive_is_detects_the_200_recaptcha_page(monkeypatch):
+    # archive.li's real block page: 200, title = the host, a g-recaptcha div (2026-12-10)
+    page = '<html><title>archive.li</title>' + "x" * 3000 + '<div id="g-recaptcha"></div></html>'
+    _archive(monkeypatch, 200, httpx.Response(200, text=page))
+    with pytest.raises(RuntimeError, match="CAPTCHA"):
+        fetch._archive_is("https://www.economist.com/leaders/x")
+
+
+def test_archive_is_keeps_a_capture_that_embeds_a_recaptcha_form(monkeypatch):
+    page = "<html><title>A long read</title>" + "<p>story</p>" * 1000 + '<div class="g-recaptcha"></div></html>'
+    _archive(monkeypatch, 200, httpx.Response(200, text=page, request=httpx.Request("GET", "https://archive.li/x")))
+    article = "A long read about something real. " * 20
+    monkeypatch.setattr(fetch, "_extract", lambda html, url: article)
+    assert article.strip() in fetch._archive_is("https://example.com/story").text
+
+
+def test_archive_is_refuses_a_200_block_page(monkeypatch):
+    # the text ko once returned as an Economist article (2026-12-10)
+    text = (
+        "## What can I do to prevent this in the future?\n\nIf you are on a personal connection, like"
+        " at home, you can run an anti-virus scan on your device to make sure it is not infected with"
+        " malware."
+    )
+    _archive(monkeypatch, 200, httpx.Response(200, text="<html></html>", request=httpx.Request("GET", "https://archive.li/x")))
+    monkeypatch.setattr(fetch, "_extract", lambda html, url: text)
+    with pytest.raises(RuntimeError, match="block page"):
+        fetch._archive_is("https://www.economist.com/leaders/x")
 
 
 def test_rescue_prefers_the_browser_even_when_an_archive_answers_first(monkeypatch):
@@ -639,16 +676,18 @@ def test_refused_tries_archive_is_first_but_gone_goes_straight_to_wayback(
     tried = []
 
     def fake_get(url, **kw):
-        if "archive.ph" in url:
-            tried.append("archive.is")
-            raise httpx.ConnectError("nope")
         if "archive.org" in url:
             tried.append("wayback")
             raise httpx.ConnectError("nope")
         tried.append("live")
         return httpx.Response(status, text="blocked", request=httpx.Request("GET", url))
 
+    def fake_head(url, **kw):  # archive.today's timemap lookup, its first request
+        tried.append("archive.is")
+        raise httpx.ConnectError("nope")
+
     monkeypatch.setattr(fetch.httpx, "get", fake_get)
+    monkeypatch.setattr(fetch.httpx, "head", fake_head)
     with pytest.raises(RuntimeError):
         fetch.fetch("https://www.drive.com.au/reviews/some-car/")
     assert ("archive.is" in tried) is expect_archive_is

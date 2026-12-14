@@ -49,8 +49,7 @@ CATEGORIES = get_args(Category)
 @dataclass
 class ExaResult:
     url: str
-    title: str
-    score: float
+    title: str  # Exa's `score` is legacy and no longer sent (exa-py 2.28), so it's not kept
     published_date: str | None
     text: str | None  # populated only when with_text=True
     summary: str | None = None  # a query-relevant blurb, when with_summary=True
@@ -64,6 +63,7 @@ class UrlStatus:
     url: str
     status: str  # e.g. "success" | "error"
     source: str | None = None  # e.g. "live" | "cache"
+    error: str | None = None  # Exa's tag on a failure, e.g. "ENTITY_NOT_FOUND" (a library page with no such entity)
 
 
 @dataclass
@@ -212,7 +212,6 @@ def search(
         ExaResult(
             url=item.url,
             title=item.title or "",
-            score=float(item.score or 0.0),
             published_date=item.published_date,
             text=_cap(getattr(item, "text", None), max_chars),
             summary=getattr(item, "summary", None),
@@ -238,7 +237,24 @@ def get_contents(urls: list[str], max_chars: int | None = None) -> Contents:
         for item in response.results
     }
     statuses = [
-        UrlStatus(url=s.id, status=s.status, source=getattr(s, "source", None))
+        UrlStatus(
+            url=s.id, status=s.status, source=getattr(s, "source", None),
+            error=getattr(getattr(s, "error", None), "tag", None),
+        )
         for s in (response.statuses or [])
     ]
     return Contents(texts=texts, statuses=statuses)
+
+
+NEWS_DAYS = 7
+
+
+def news(topic: str, days: int = NEWS_DAYS, n: int = DEFAULT_MAX_RESULTS) -> list[ExaResult]:
+    """Recent news about `topic`, newest first: an Exa search worded for news coverage, with the
+    window in the query ("… from the last 2 days", Exa's advice for recency) and as a hard
+    publish-date floor, which also drops undated pages. Highlights only; no `category` (legacy)."""
+    if days < 1:
+        raise ValueError("days must be 1 or more")
+    span = "the last day" if days == 1 else f"the last {days} days"
+    results = search(f"news coverage of {topic} from {span}", n=n, since_days=days)
+    return sorted(results, key=lambda r: r.published_date or "", reverse=True)

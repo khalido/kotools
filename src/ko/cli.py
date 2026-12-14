@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -37,6 +38,7 @@ from .cli_ai import (  # needed by main()'s bare-arg dispatcher
 from .cli_google import _norm_block, _parse_cells, _short_from, contacts_app  # noqa: F401
 from .cli_web import (  # needed by main()'s bare-arg dispatcher
     arxiv_app,
+    flight_app,
     hf_app,
     hn_app,
     pkg_app,
@@ -308,16 +310,17 @@ def logs_cmd(
         typer.echo(f"{mark} {ts}  {what:48}  " + "  ".join(p for p in parts if p))
 
 
-def _prune_commands(root: typer.Typer, allow: frozenset[str] | None) -> None:
-    """Drop every top-level command/group not in `allow` (None = keep all), in place.
+def _prune_commands(root: typer.Typer, allow: frozenset[str] | None) -> set[str]:
+    """Drop every top-level command/group not in `allow` (None = keep all), in place; return the
+    names dropped, so calling one can say it is turned off rather than unknown.
 
     A hidden alias follows its command: entries sharing a callback (commands) or a sub-app
-    (groups) count as one, so `only = ["fetch"]` keeps `webfetch` too. Raises ConfigError for a
+    (groups) count as one, so `enabled = ["fetch"]` keeps `webfetch` too. Raises ConfigError for a
     name that matches nothing, and for an alias in place of its command (`odds` for
     `polymarket`): config.command_enabled() sees only the listed names, so `ko ai` and doctor
     would disagree with the CLI."""
     if allow is None:
-        return
+        return set()
 
     def name(info) -> str:
         return info.name or info.callback.__name__.replace("_", "-")  # Typer's default name
@@ -327,7 +330,7 @@ def _prune_commands(root: typer.Typer, allow: frozenset[str] | None) -> None:
 
     entries = [*root.registered_commands, *root.registered_groups]
     known = {name(e) for e in entries}
-    where = f"[commands] only in {dirs.config_dir() / 'config.toml'}"
+    where = f"[commands] enabled in {dirs.config_dir() / 'config.toml'}"
     if unknown := sorted(allow - known - config.ALWAYS_ON):
         raise config.ConfigError(f"{where}: unknown command(s) {', '.join(unknown)}. Valid: {', '.join(sorted(known))}")
     canonical = {target(e): name(e) for e in entries if not e.hidden}
@@ -341,6 +344,7 @@ def _prune_commands(root: typer.Typer, allow: frozenset[str] | None) -> None:
     root.registered_commands[:] = [c for c in root.registered_commands if target(c) in kept]
     root.registered_groups[:] = [g for g in root.registered_groups if target(g) in kept]
     _group_paths.cache_clear()
+    return {name(e) for e in entries if target(e) not in kept}
 
 
 def _cmd_label(args: list[str]) -> str:
@@ -399,7 +403,8 @@ def _route(args: list[str]) -> list[str]:
     `ko <file>` -> `doc <file>`; `ko x <name>` -> `x list <name>`; `ko tt <name>` ->
     `tt items <name>`; `ko yt <url>` -> `yt transcript <url>`; `ko hn [id]` -> `top`/`item`;
     `ko hf [id]` -> `top`/`info`; `ko pkg <name>` -> `pkg info <name>`;
-    `ko polymarket [words]` -> `top`/`search`; `ko publish [dir]` -> `publish up [dir]`."""
+    `ko polymarket [words]` -> `top`/`search`; `ko publish [dir]` -> `publish up [dir]`;
+    `ko flight EK414` -> `flight status EK414`, `ko flight SYD` -> `flight board SYD`."""
     args = list(args)
     groups = {g.name for g in app.registered_groups}
     # `help` as a trailing word == --help, but only at *group* level (`ko help`, `ko exa
@@ -453,6 +458,18 @@ def _route(args: list[str]) -> list[str]:
         if j < len(args) and not saw_ddash and args[j] in pm_known:
             return args
         args.insert(1, "search" if j < len(args) else "top")
+    elif args[0] == "flight" and args[1:] and args[1] not in ("--help", "-h"):
+        # `ko flight EK414 [date]` -> `status`; `ko flight SYD [date]` (three letters, not
+        # `ko flight UAE 414`) -> `board`; subcommands pass through. Flags may come first
+        # (`ko flight -a SYD`), so judge by the words left once flags and --from's value are out.
+        words, skip = [], False
+        for a in args[1:]:
+            if not skip and not a.startswith("-"):
+                words.append(a)
+            skip = a in ("--from", "-f")
+        if words and words[0] not in {c.name for c in flight_app.registered_commands}:
+            board = re.fullmatch(r"[A-Za-z]{3}(,[A-Za-z]{3})*", words[0]) and not (words[1:] and words[1].isdigit())
+            args.insert(1, "board" if board else "status")
     elif args[0] == "publish":
         pub_known = {c.name for c in publish_app.registered_commands}
         # `ko publish` / `ko publish ./dir` / `ko publish -n foo` -> `... up ...`,
@@ -501,7 +518,7 @@ def _route(args: list[str]) -> list[str]:
         if args[1:] and args[1] in ("--help", "-h"):
             return args
         hn_known = {c.name for c in hn_app.registered_commands}
-        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n", "-d", "--days", "--depth"}))
+        j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n", "-d", "--days", "--depth", "--chars"}))
         if j >= len(args):
             if "--help" in args[1:] or "-h" in args[1:]:
                 return args
@@ -600,7 +617,12 @@ def main() -> None:
     from . import google_auth
 
     try:  # before _route: it reads the registry, and a pruned command must look unknown there too
-        _prune_commands(app, config.commands_only())
+        off = _prune_commands(app, config.enabled_commands())
+        if off and (cmd := next((a for a in sys.argv[1:] if not a.startswith("-")), None)) in off:
+            raise config.ConfigError(
+                f"ko {cmd} is turned off on this machine: [commands] enabled in "
+                f"{dirs.config_dir() / 'config.toml'} lists {', '.join(sorted(config.enabled_commands()))}"
+            )
     except config.ConfigError as e:
         try:
             _die_from(e, as_json="--json" in sys.argv)

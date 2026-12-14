@@ -455,8 +455,8 @@ def find_cells(
 
 
 def create_spreadsheet(title: str) -> str:
-    """Create a brand-new spreadsheet and return its ID. It lands in My Drive root —
-    move it into a folder by hand if you like (the API addresses sheets by ID)."""
+    """Create a brand-new spreadsheet in My Drive root and return its ID (`gdrive.create_in`
+    makes one straight in a folder)."""
     try:
         result = (
             _svc(write=True)
@@ -1001,3 +1001,347 @@ def set_conditional_rules(spreadsheet_id: str, tab: str, rules: list[dict]) -> N
         requests.append({"addConditionalFormatRule": {"rule": body, "index": i}})
     if requests:
         batch_update(spreadsheet_id, requests)
+
+
+# --- house style and raw requests ----------------------------------------------------------
+
+STYLE_MIN_PX, STYLE_MAX_PX = 60, 320  # auto widths: a column fits its longest line, within these
+
+
+def _tab_ids(spreadsheet_id: str) -> dict[str, int]:
+    try:
+        meta = _svc().spreadsheets().get(spreadsheetId=spreadsheet_id, fields="sheets.properties(sheetId,title)").execute(num_retries=3)
+    except HttpError as e:
+        _handle(e, spreadsheet_id)
+    return {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
+
+
+def style_requests(gid: int, rows: list[list], *, header: int = 1, widths: list[int] | None = None,
+                   dropdowns: dict[str, list[str]] | None = None) -> tuple[list[dict], list[int]]:
+    """The house style as batchUpdate requests: row `header` bold, filled, wrapped and
+    centred vertically; rows 1..header frozen; everything below wrapped and top-aligned;
+    column widths from `widths` (pixels), else fitted to each column's longest line."""
+    if header < 1:
+        raise ValueError("--header is the header's row number, 1 or more")
+    n_cols = max((len(r) for r in rows), default=0)
+    if widths and len(widths) > n_cols:
+        n_cols = len(widths)
+    auto = []
+    for c in range(n_cols):
+        longest = max((len(line) for r in rows if c < len(r) for line in str(r[c]).splitlines() or [""]), default=0)
+        auto.append(min(max(longest * 7 + 16, STYLE_MIN_PX), STYLE_MAX_PX))
+    px = [w for w in (widths or [])] + auto[len(widths or []):]
+    reqs: list[dict] = [
+        {"repeatCell": {
+            "range": {"sheetId": gid, "startRowIndex": header - 1, "endRowIndex": header},
+            "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "backgroundColor": DEFAULT_HEADER_BG,
+                                           "wrapStrategy": "WRAP", "verticalAlignment": "MIDDLE"}},
+            "fields": "userEnteredFormat(textFormat.bold,backgroundColor,wrapStrategy,verticalAlignment)",
+        }},
+        {"repeatCell": {
+            "range": {"sheetId": gid, "startRowIndex": header},
+            "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP", "verticalAlignment": "TOP"}},
+            "fields": "userEnteredFormat(wrapStrategy,verticalAlignment)",
+        }},
+        {"updateSheetProperties": {
+            "properties": {"sheetId": gid, "gridProperties": {"frozenRowCount": header}},
+            "fields": "gridProperties.frozenRowCount",
+        }},
+    ]
+    reqs += [
+        {"updateDimensionProperties": {
+            "range": {"sheetId": gid, "dimension": "COLUMNS", "startIndex": c, "endIndex": c + 1},
+            "properties": {"pixelSize": w}, "fields": "pixelSize",
+        }}
+        for c, w in enumerate(px)
+    ]
+    for col, values in (dropdowns or {}).items():
+        c = col_num(col) - 1
+        reqs.append({"setDataValidation": {
+            "range": {"sheetId": gid, "startRowIndex": header, "startColumnIndex": c, "endColumnIndex": c + 1},
+            "rule": {"condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": v} for v in values]},
+                     "showCustomUi": True, "strict": True},
+        }})
+    return reqs, px
+
+
+def style(spreadsheet_id: str, tab: str, *, header: int = 1, widths: list[int] | None = None,
+          dropdowns: dict[str, list[str]] | None = None) -> list[int]:
+    """Apply the house style to a tab (see `style_requests`); returns the column widths set."""
+    tabs = _tab_ids(spreadsheet_id)
+    if (gid := tabs.get(tab)) is None:
+        raise ValueError(f"no tab named {tab!r} (tabs: {', '.join(tabs)})")
+    rows = get_range(spreadsheet_id, quote_tab(tab))
+    reqs, px = style_requests(gid, rows, header=header, widths=widths, dropdowns=dropdowns)
+    batch_update(spreadsheet_id, reqs)
+    return px
+
+
+def resolve_tabs(requests: list[dict], tabs: dict[str, int]) -> list[dict]:
+    """Swap every `"sheetId": "<tab name>"` for the tab's numeric id, so raw requests can
+    name tabs. An unknown name is an error, never a guess."""
+    def walk(x):
+        if isinstance(x, dict):
+            out = {}
+            for k, v in x.items():
+                if k == "sheetId" and isinstance(v, str):
+                    if v not in tabs:
+                        raise ValueError(f"no tab named {v!r} (tabs: {', '.join(tabs)})")
+                    v = tabs[v]
+                out[k] = walk(v)
+            return out
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        return x
+
+    return walk(requests)
+
+
+def raw_batch(spreadsheet_id: str, requests: list[dict], *, yes: bool = False) -> dict:
+    """Send Sheets batchUpdate requests as given, tab names allowed for sheetId. A request that
+    deletes (deleteSheet, deleteRange, …) needs yes=True."""
+    if not isinstance(requests, list) or not all(isinstance(r, dict) and len(r) == 1 for r in requests):
+        raise ValueError('requests must be a JSON list of one-key objects, e.g. [{"repeatCell": {...}}]')
+    deletes = sorted({k for r in requests for k in r if k.startswith("delete")})
+    if deletes and not yes:
+        raise PermissionError(f"these requests delete ({', '.join(deletes)}); pass --yes to send them")
+    if any('"sheetId": "' in json.dumps(r) for r in requests):  # a tab named, not numbered
+        requests = resolve_tabs(requests, _tab_ids(spreadsheet_id))
+    return batch_update(spreadsheet_id, requests)
+
+
+# --- changes: who edited what, from Drive's revision history ---------------------------------
+
+@dataclass
+class CellChange:
+    tab: str
+    cell: str  # A1, e.g. "B2"
+    old: str
+    new: str
+
+
+@dataclass
+class Edit:
+    at: str  # ISO time of the revision
+    who: str
+    changes: list[CellChange]
+    compared: bool = True  # False when the export cap left this save's cells unchecked
+
+
+MAX_EXPORTS = 60  # revision × tab CSV exports per run; each is one call to a rate-limited endpoint
+
+
+def _export_csv(session, sid: str, rev: str, gid: int) -> list[list[str]] | None:
+    """One tab of one revision as rows; None when Google won't export it (400/404: the tab
+    didn't exist yet, or that revision can't be exported). Google answers 429 to quick
+    repeats: back off and retry."""
+    import csv
+    import io
+    import time
+
+    import requests
+
+    url = f"https://docs.google.com/spreadsheets/export?id={sid}&revision={rev}&exportFormat=csv&gid={gid}"
+    for wait in (0, 2, 5, 10, 20):
+        time.sleep(wait)
+        try:
+            resp = session.get(url, timeout=30)
+            if resp.status_code == 429:
+                continue
+            if resp.status_code in (400, 404):
+                return None
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            raise SheetsError(f"couldn't export revision {rev} of {sid}: {e}") from e
+        return list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))
+    raise SheetsError("Google kept refusing revision exports (429); try again in a minute or narrow --since")
+
+
+def _cells(tab: str, row: int, a: list[str], b: list[str]) -> list[CellChange]:
+    out = []
+    for c in range(max(len(a), len(b))):
+        x = a[c] if c < len(a) else ""
+        y = b[c] if c < len(b) else ""
+        if x != y:
+            out.append(CellChange(tab, f"{col_letter(c + 1)}{row}", x, y))
+    return out
+
+
+def diff_rows(tab: str, old: list[list[str]], new: list[list[str]]) -> list[CellChange]:
+    """Changes between two snapshots of a tab. Rows are matched first (difflib), so an inserted
+    or deleted row shows as one "row N" change, not every cell below it; matched rows that
+    differ show cell by cell. Row numbers are the new snapshot's (the old one's for a removal)."""
+    import difflib
+
+    def key(r: list[str]) -> tuple:
+        while r and r[-1] == "":
+            r = r[:-1]
+        return tuple(r)
+
+    out: list[CellChange] = []
+    sm = difflib.SequenceMatcher(None, [key(r) for r in old], [key(r) for r in new], autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            continue
+        pairs = min(i2 - i1, j2 - j1) if op == "replace" else 0
+        for k in range(pairs):  # same-position edits: cell by cell
+            out += _cells(tab, j1 + k + 1, old[i1 + k], new[j1 + k])
+        for i in range(i1 + pairs, i2):
+            if any(old[i]):
+                out.append(CellChange(tab, f"row {i + 1}", " | ".join(key(old[i])), "(removed)"))
+        for j in range(j1 + pairs, j2):
+            if any(new[j]):
+                out.append(CellChange(tab, f"row {j + 1}", "(added)", " | ".join(key(new[j]))))
+    return out
+
+
+def changes(spreadsheet_id: str, *, since: datetime, n: int = 10, tab: str | None = None) -> tuple[list[Edit], list[str]]:
+    """Edits since `since`, newest first, at most `n`: who saved each Drive revision and which
+    cells it changed against the revision before. Drive merges quick edits into one revision,
+    so an edit is a save, not a keystroke. Only today's tabs are compared (a deleted tab's
+    history is gone), by value, row by row. Returns (edits, notes)."""
+    from google.auth.transport.requests import AuthorizedSession
+
+    from ko.google_auth import get_credentials, service
+
+    drive = service("drive", True)
+    revs, token = [], None
+    while True:
+        try:
+            page = drive.revisions().list(
+                fileId=spreadsheet_id, pageSize=200, pageToken=token,
+                fields="nextPageToken, revisions(id, modifiedTime, lastModifyingUser(displayName, emailAddress))",
+            ).execute(num_retries=3)
+        except HttpError as e:
+            _handle(e, f"{spreadsheet_id} revisions")
+        revs += page.get("revisions", [])
+        if not (token := page.get("nextPageToken")):
+            break
+    notes = []
+    recent = [i for i, r in enumerate(revs) if datetime.fromisoformat(r["modifiedTime"]) >= since]
+    if len(recent) > n:
+        notes.append(f"{len(recent)} saves since then; showing the newest {n} (-n for more)")
+        recent = recent[-n:]
+    tabs = _tab_ids(spreadsheet_id)
+    if tab is not None:
+        if tab not in tabs:
+            raise ValueError(f"no tab named {tab!r} (tabs: {', '.join(tabs)})")
+        tabs = {tab: tabs[tab]}
+    if len(recent) * len(tabs) + len(tabs) > MAX_EXPORTS:
+        keep = max(1, MAX_EXPORTS // max(len(tabs), 1) - 1)
+        notes.append(f"{len(tabs)} tabs × {len(recent)} saves is too many exports; cell changes for the newest {keep} only (--tab narrows it)")
+    else:
+        keep = len(recent)
+    session = AuthorizedSession(get_credentials(True))
+    snap: dict[tuple[str, int], list[list[str]]] = {}
+
+    def rows(rev: str, gid: int) -> list[list[str]] | None:
+        if (rev, gid) not in snap:
+            snap[rev, gid] = _export_csv(session, spreadsheet_id, rev, gid)
+        return snap[rev, gid]
+
+    edits = []
+    for k, i in enumerate(reversed(recent)):
+        r = revs[i]
+        who = (r.get("lastModifyingUser") or {})
+        edit = Edit(r["modifiedTime"], who.get("displayName") or who.get("emailAddress") or "someone", [])
+        if k < keep:
+            prev = revs[i - 1]["id"] if i > 0 else None
+            for title, gid in tabs.items():
+                new = rows(r["id"], gid)
+                old = rows(prev, gid) if prev else []
+                if new is None or old is None:  # never diff against a missing copy: it'd blame someone for every row
+                    notes.append(f"{title} at {r['modifiedTime'][:16]}: no earlier copy to compare (a new tab, or Google wouldn't export it)")
+                    edit.compared = False
+                    continue
+                edit.changes += diff_rows(title, old, new)
+        else:
+            edit.compared = False
+        edits.append(edit)
+    return edits, notes
+
+
+# --- comments (Sheets API, GA 2026-09) -------------------------------------------------------
+
+@dataclass
+class Comment:
+    id: str
+    tab: str
+    cell: str  # "B4", or "B4:C6"; "" when the anchor is gone
+    status: str  # OPEN / RESOLVED
+    author: str
+    at: str
+    text: str
+    assignee: str
+    replies: list[dict]  # {author, at, text}
+    quote: str = ""  # the cell text when the comment was made
+
+
+def _a1(g: dict) -> str:
+    r0, c0 = g.get("startRowIndex", 0), g.get("startColumnIndex", 0)
+    r1, c1 = g.get("endRowIndex", r0 + 1), g.get("endColumnIndex", c0 + 1)
+    first = f"{col_letter(c0 + 1)}{r0 + 1}"
+    return first if (r1 - r0, c1 - c0) == (1, 1) else f"{first}:{col_letter(c1)}{r1}"
+
+
+def _post(p: dict) -> dict:
+    a = p.get("author") or {}
+    return {"author": a.get("displayName") or ("me" if a.get("me") else "anonymous"),
+            "at": p.get("createTime", ""), "text": p.get("content", "")}
+
+
+def comments(spreadsheet_id: str, *, resolved: bool = False) -> list[Comment]:
+    """Comment threads with their tab and cell, oldest first; open ones only unless `resolved`."""
+    try:
+        meta = _svc().spreadsheets().get(
+            spreadsheetId=spreadsheet_id, commentsViewMode="COMMENTS_VIEW_MODE_INCLUDED",
+            fields="comments,sheets(properties(sheetId,title),commentAnchors)",
+        ).execute(num_retries=3)
+    except HttpError as e:
+        _handle(e, f"{spreadsheet_id} comments")
+    anchors = {
+        a["anchorId"]: (sh["properties"]["title"], _a1(a.get("range") or {}))
+        for sh in meta.get("sheets", []) for a in sh.get("commentAnchors", [])
+    }
+    out = []
+    for t in meta.get("comments", []):
+        if t.get("status") == "RESOLVED" and not resolved:
+            continue
+        head = t.get("headPost") or {}
+        tab, cell = anchors.get(t.get("anchorId"), ("", ""))
+        out.append(Comment(
+            id=t["commentId"], tab=tab, cell=cell, status=t.get("status", "OPEN"), **_post(head),
+            assignee=head.get("assigneeEmail", ""),
+            replies=[_post(r) for r in t.get("replies", []) if not r.get("deleted")],
+            quote=t.get("plainTextQuote", ""),
+        ))
+    return sorted(out, key=lambda c: c.at)
+
+
+def add_comment(spreadsheet_id: str, ref: str, text: str, *, assign: str | None = None) -> str:
+    """Comment on one cell (`Tab!B4`, or `B4` on the first tab); `assign` an email to flag it
+    for someone (Google notifies them). Returns the comment id."""
+    tab, _, cell = ref.rpartition("!")
+    tab = tab.strip("'") or first_tab(spreadsheet_id)
+    tabs = _tab_ids(spreadsheet_id)
+    if tab not in tabs:
+        raise ValueError(f"no tab named {tab!r} (tabs: {', '.join(tabs)})")
+    m = re.fullmatch(r"([A-Za-z]{1,3})(\d+)", cell.strip())
+    if not m:
+        raise ValueError(f"comment on one cell, e.g. 'Sheet1!B4' — got {ref!r}")
+    req: dict = {"content": text, "coordinate": {"sheetId": tabs[tab], "rowIndex": int(m[2]) - 1, "columnIndex": col_num(m[1]) - 1}}
+    if assign:
+        req["assigneeEmailAddress"] = assign
+    reply = batch_update(spreadsheet_id, [{"insertComment": req}])
+    got = (reply.get("replies") or [{}])[0].get("insertComment") or {}
+    return (got.get("commentThread") or got).get("commentId", "")
+
+
+def reply_comment(spreadsheet_id: str, comment_id: str, text: str, *, assign: str | None = None, resolve: bool = False) -> None:
+    """Reply to a comment thread; `resolve` closes it with the reply."""
+    post: dict = {"content": text}
+    if assign:
+        post["assigneeEmail"] = assign
+    if resolve:
+        post["commentAction"] = "RESOLVE"
+    batch_update(spreadsheet_id, [{"addCommentReply": {"commentId": comment_id, "post": post}}])

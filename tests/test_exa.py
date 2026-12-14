@@ -257,7 +257,7 @@ def test_cli_default_is_highlights_and_long_shows_text(monkeypatch):
     def fake_search(query, **kw):
         seen.clear()
         seen.update(kw)
-        return [exa.ExaResult(url="https://a.com", title="A", score=0.0, published_date=None,
+        return [exa.ExaResult(url="https://a.com", title="A", published_date=None,
                               text="the full page" if kw["with_text"] else None,
                               highlights=["a passage"] if kw["with_highlights"] else None)]
 
@@ -292,7 +292,7 @@ def test_cli_exa_multiword_days_objective_unclipped_long_and_get_json(monkeypatc
     def fake_search(q, **kw):
         seen["q"] = q
         seen.update(kw)
-        return [exa.ExaResult(url="https://a.com", title="A", score=0.5, published_date="2026-12-01", text=long_text)]
+        return [exa.ExaResult(url="https://a.com", title="A", published_date="2026-12-01", text=long_text)]
 
     monkeypatch.setattr(exa, "search", fake_search)
     r = runner.invoke(app, ["exa", "search", "svelte", "5", "runes", "--days", "7", "--objective", "official docs", "--long"])
@@ -305,3 +305,36 @@ def test_cli_exa_multiword_days_objective_unclipped_long_and_get_json(monkeypatc
     rows = json.loads(rg.stdout)
     assert rows[0]["status"] == "success" and rows[0]["text"] == "hello"
     assert rows[1]["status"] == "error" and rows[1]["text"] == ""
+
+
+# --- news ---------------------------------------------------------------------
+
+
+def test_news_words_the_query_and_floors_the_date(fake_client):
+    exa.news("Exa funding", days=2)
+    kw = fake_client.search_kwargs
+    assert kw["query"] == "news coverage of Exa funding from the last 2 days"
+    assert "start_published_date" in kw and "category" not in kw
+    exa.news("Exa funding", days=1)
+    assert fake_client.search_kwargs["query"].endswith("from the last day")
+
+
+def test_news_sorts_newest_first(monkeypatch):
+    def hit(day):
+        return exa.ExaResult(url=f"https://x.com/{day}", title=day, published_date=day, text=None)
+
+    monkeypatch.setattr(exa, "search", lambda *a, **k: [hit("2026-12-08"), hit(None), hit("2026-12-09")])
+    assert [r.published_date for r in exa.news("x")] == ["2026-12-09", "2026-12-08", None]
+
+
+def test_cli_news_line_and_window_note(fake_client):
+    r = runner.invoke(app, ["news", "Exa", "funding", "--days", "2"])
+    assert r.exit_code == 0, r.output
+    assert "example.com  A title" in r.stdout and "sentence one." in r.stdout
+    assert "[news: 1 from the last 2 days, newest first]" in r.stderr
+    assert runner.invoke(app, ["news", "x", "--days", "0"]).exit_code == 2
+
+
+def test_news_snippet_keeps_inline_hashes():
+    import re
+    assert re.sub(r"(?m)^#+\s", "", "## Headline\nC# developer") == "Headline\nC# developer"

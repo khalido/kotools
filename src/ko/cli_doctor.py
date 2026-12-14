@@ -3,6 +3,7 @@ refs weight and live credit balances."""
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -123,7 +124,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("usage", "coding-agent limits + local token cost (tokscale)", "bun (brew install bun)", _found(bool(shutil.which("bunx")))),
         ("ocr", "free OCR with `ko doc -e vision` (macOS)", "swiftc (xcode-select --install); losing lines? rm -r ~/Library/Caches/ko-vision-ocr", _found(bool(shutil.which("swiftc")))),
         ("pdf", "markdown → print-ready PDF (local)", "pango/cairo (brew install pango) + [pdf] brand", _pdf_status()),
-        ("exa", "semantic web search (paid)", "EXA_API_KEY", _key_status("EXA_API_KEY")),
+        ("exa/news", "semantic web search and news (paid)", "EXA_API_KEY", _key_status("EXA_API_KEY")),
         ("llm", f"one-shot LLM (default {default})", default_key or "?", llm_status),
         ("decide", "typed probabilities via Jev (yes/no, choice, score, tags)", "OPENROUTER_API_KEY (or TYPESAFE_API_KEY)", _key_status("OPENROUTER_API_KEY") if config.key_source("OPENROUTER_API_KEY") else _key_status("TYPESAFE_API_KEY")),
         ("x", "X posts (paid tier for reads)", "X_BEARER_TOKEN", _key_status("X_BEARER_TOKEN")),
@@ -132,8 +133,8 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("publish", "deploy a folder to Cloudflare (static)", "wrangler + KO_CLOUDFLARE_API_TOKEN/ACCOUNT_ID", _publish_status()),
         ("agent", "research agent (web search via exa)", "VERCEL_AI_GATEWAY_API_KEY + EXA_API_KEY", _key_status("VERCEL_AI_GATEWAY_API_KEY")),
         ("tv", "movie/TV info + where to stream — themoviedb.org API settings", "TMDB_READ_ACCESS_TOKEN (or TMDB_TOKEN)", _key_status("TMDB_READ_ACCESS_TOKEN") if config.key_source("TMDB_READ_ACCESS_TOKEN") else _key_status("TMDB_TOKEN")),
-        ("flight", "flight status card (OAG, free 1,000 calls/mo) — developers.oag.com", "OAG_FLIGHT_INFO_KEY", _key_status("OAG_FLIGHT_INFO_KEY")),
-        ("flight names", "airline names for `ko flight` (OAG Master Data)", "OAG_MASTER_DATA_KEY (optional)", _key_status("OAG_MASTER_DATA_KEY") if config.key_source("OAG_MASTER_DATA_KEY") else ("– optional", "yellow")),
+        ("flight", "flight status, airport boards, routes (Exa's flight library, $0.001 a page)", "EXA_API_KEY", _key_status("EXA_API_KEY")),
+        ("flight fallback", "status card when Exa fails (OAG, free 1,000 calls/mo) — developers.oag.com", "OAG_FLIGHT_INFO_KEY (optional)", _key_status("OAG_FLIGHT_INFO_KEY") if config.key_source("OAG_FLIGHT_INFO_KEY") else ("– optional", "yellow")),
         ("gsheets", "read & write Google Sheets", "OAuth client + token", google),
         ("gdocs/cal/gmail", "Google Docs/Calendar/Gmail (shares gsheets token; gmail read + drafts, send config-gated)", "OAuth client + token (same as gsheets)", google),
         ("contacts", "Google Contacts search & list (People API, read-only)", "OAuth client + token (re-consent for contacts.readonly)", google),
@@ -249,15 +250,16 @@ def doctor(
     """Setup health check: every tool, what it needs, and whether it's ready.
 
     --json: {tools:[{tool,does,needs,status}], settings:[{name,value,source}], dirs:{…},
-    models:{count,providers}, config_error, commands_only (null = all commands), online} — the table truncates long values, JSON never does."""
+    models:{count,providers}, config_error, enabled_commands (null = all commands), online} — the table truncates long values, JSON never does."""
     from rich.console import Console
     from rich.table import Table
 
     from . import dirs, models
     from .cli_google import account_lines
 
-    only = config.commands_only()
-    rows = [r for r in _tool_rows() if config.command_enabled(r[0])]
+    only = config.enabled_commands()
+    # a row names its command(s): "flight fallback" → flight, "gdocs/cal/gmail" → any of the three
+    rows = [r for r in _tool_rows() if any(config.command_enabled(n) for n in re.split(r"[ /]", r[0]))]
     online = _online()
     if online:
         models.refresh_catalogs()  # populate/refresh the model catalog caches
@@ -279,7 +281,7 @@ def doctor(
                 },
                 "models": {"count": len(extra), "providers": providers},
                 "config_error": config.config_error(),
-                "commands_only": sorted(only) if only is not None else None,
+                "enabled_commands": sorted(only) if only is not None else None,
                 "online": online,
             }
         )
@@ -295,7 +297,7 @@ def doctor(
         table.add_row(name, does, needs, f"[{color}]{status}[/{color}]")
     console.print(table)
     if only is not None:
-        console.print(f"[yellow]command allowlist on (\\[commands] only): {', '.join(sorted(only))}[/yellow]", highlight=False)
+        console.print(f"[yellow]command allowlist on (\\[commands] enabled): {', '.join(sorted(only))}[/yellow]", highlight=False)
     if not online:
         console.print("[yellow]offline — skipped the live checks (model catalog refresh, credit balances, account lookups)[/yellow]")
     console.print(f"[dim]models available to -m: {len(extra)} across {', '.join(providers) or 'none'}[/dim]")

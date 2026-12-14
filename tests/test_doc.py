@@ -41,13 +41,13 @@ def test_parse_missing_file(tmp_path):
 
 def test_auto_ocr_skips_a_pdf_with_a_text_layer(pdf_file, monkeypatch):
     calls = []
-    real = doc.LiteParse
+    real = doc._liteparse
 
     def spy(**kw):
         calls.append(kw.get("ocr_enabled"))
         return real(**kw)
 
-    monkeypatch.setattr(doc, "LiteParse", spy)
+    monkeypatch.setattr(doc, "_liteparse", spy)
     monkeypatch.setattr(doc, "pages_needing_ocr", lambda p: set())  # every page has its text
     assert "Hello ko doc" in doc.parse(pdf_file)
     assert True not in calls  # text layer present: OCR never enabled
@@ -73,7 +73,7 @@ def test_auto_ocr_splices_ocr_pages_into_the_text_layer_read(tmp_path, monkeypat
                 return NS(pages=[pg(2, "ocr two")], total_pages=3)
             return NS(pages=[pg(1, "one"), pg(2, ""), pg(3, "three")], total_pages=3)
 
-    monkeypatch.setattr(doc, "LiteParse", FakeLP)
+    monkeypatch.setattr(doc, "_liteparse", FakeLP)
     monkeypatch.setattr(doc, "pages_needing_ocr", lambda p: {2})
     assert doc.parse(f) == "one\n\nocr two\n\nthree"
     md = doc.parse_pages(f, markdown=True)
@@ -113,7 +113,7 @@ def test_pages_needing_ocr_ignores_pages_that_merely_have_images(monkeypatch):
         page(8, chars=0, reasons=["no-text"]),  # outlines or blank: render it to find out
         page(9, chars=40, vector=900.0),
     ]
-    monkeypatch.setattr(doc, "LiteParse", lambda **k: NS(is_complex=lambda p: stats))
+    monkeypatch.setattr(doc, "_liteparse", lambda **k: NS(is_complex=lambda p: stats))
     assert doc.pages_needing_ocr("x.pdf") == {2, 3, 4, 7, 8, 9}
 
 

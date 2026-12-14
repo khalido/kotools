@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -90,6 +91,7 @@ def drive(monkeypatch):
         }
     )
     monkeypatch.setattr(gdrive, "service", lambda api, readonly=True, account=None: fake)
+    monkeypatch.setattr(gdrive, "_local", threading.local())  # no client cached by an earlier test
     contents = {"f1": b"hello", "f2": b"notes", "f3": b"a,b\n1,2\n", "d1": b"DOCX-BYTES"}
 
     def fake_download(svc, f, dest):
@@ -100,6 +102,13 @@ def drive(monkeypatch):
     monkeypatch.setattr(gdrive, "_download", fake_download)
     fake.contents = contents
     return fake
+
+
+def test_walk_reports_names_that_differ_only_by_case(drive):
+    drive.tree["root"].append(_bin("f1c", "README.txt", b"shouting"))
+    tree = gdrive.walk("root")
+    assert [f.id for f in tree.duplicates] == ["f2b", "f1c"]  # one disk file on a Mac; first wins
+    assert "README.txt" not in [f.rel.name for f in tree.files]
 
 
 def test_walk_flattens_subfolders_and_sorts_out_the_odd_cases(drive):
@@ -346,7 +355,226 @@ def test_cli_ls_json_keeps_notes_on_stderr(drive):
 
     r = CliRunner().invoke(app, ["drive", "ls", "root", "--json"])
     assert r.exit_code == 0 and len(json.loads(r.stdout)) == 4
+    assert {"path": "Data/q1_report.csv", "name": "q1/report.csv"}.items() <= next(x for x in json.loads(r.stdout) if x["id"] == "f3").items()
     assert "skipped Link" in r.stderr  # the shortcut note survives --json
     drive.tree["empty"] = []
     r = CliRunner().invoke(app, ["drive", "ls", "empty", "--json"])
     assert r.exit_code == 0 and r.stdout.strip() == "[]" and "empty" in r.stderr
+
+
+def test_cli_ls_top_lists_one_level_folders_first(drive):
+    from ko.cli import app
+
+    r = CliRunner().invoke(app, ["drive", "ls", "root", "-1"])
+    assert r.exit_code == 0, r.output
+    paths = [line.split("\t")[0] for line in r.stdout.splitlines()]
+    assert paths[0] == "Data/" and "q1_report.csv" not in r.stdout  # one level, folder first
+
+
+def test_cli_pull_dry_run_shows_size(drive, tmp_path):
+    from ko.cli import app
+
+    r = CliRunner().invoke(app, ["drive", "pull", "root", str(tmp_path / "x"), "-n"])
+    assert r.exit_code == 0, r.output
+    assert "MB + 1 Google file(s)" in r.stderr  # Brief is a Doc: size unknown until exported
+
+
+def test_pull_keeps_what_landed_when_one_download_fails(drive, tmp_path, monkeypatch):
+    real = gdrive._download
+
+    def flaky(svc, f, dest):
+        if f.id == "f2":
+            raise RuntimeError("boom")
+        real(svc, f, dest)
+
+    monkeypatch.setattr(gdrive, "_download", flaky)
+    with pytest.raises(RuntimeError, match="boom"):
+        gdrive.pull("root", tmp_path / "x")
+    man = gdrive.Manifest.load(tmp_path / "x")
+    assert man.get(Path("readme.txt")) and not man.get(Path("notes.txt"))
+
+
+class _MoveDrive:
+    """files().get / update / list for find and mv."""
+
+    def __init__(self):
+        self.meta = {
+            "dest": {"id": "dest", "name": "Archive", "mimeType": FOLDER, "parents": ["root"]},
+            "a": {"id": "a", "name": "a.pdf", "mimeType": "application/pdf", "parents": ["inbox"]},
+            "b": {"id": "b", "name": "b.pdf", "mimeType": "application/pdf", "parents": ["dest"]},
+            "inbox": {"name": "Inbox"},
+            "root": {"name": "My Drive"},
+        }
+        self.updates = []
+
+    def files(self):
+        return self
+
+    def get(self, fileId, fields, supportsAllDrives):
+        return _Req(self.meta[fileId])
+
+    def update(self, fileId, addParents, removeParents, fields, supportsAllDrives):
+        self.updates.append((fileId, addParents, removeParents))
+        return _Req({})
+
+    def list(self, q, **kw):
+        self.q = q
+        return _Req({"files": [
+            {"id": "dest", "name": "Archive", "mimeType": FOLDER, "modifiedTime": T1, "parents": ["root"]},
+            {"id": "s", "name": "Archive notes", "mimeType": DOC, "modifiedTime": T2},
+        ]})
+
+
+@pytest.fixture
+def mdrive(monkeypatch):
+    fake = _MoveDrive()
+    monkeypatch.setattr(gdrive, "service", lambda api, readonly=True, account=None: fake)
+    monkeypatch.setattr(gdrive, "_local", threading.local())
+    return fake
+
+
+def test_move_moves_and_leaves_items_already_there(mdrive):
+    plan = gdrive.move(gdrive.plan_move(["https://drive.google.com/file/d/a/view", "b"], "dest"))
+    name, moves = plan.folder, plan.moves
+    assert name == "Archive" and [(m.name, m.src, m.already) for m in moves] == [("a.pdf", "Inbox", False), ("b.pdf", "Archive", True)]
+    assert mdrive.updates == [("a", "dest", "inbox")]
+
+
+def test_move_refuses_a_target_that_is_not_a_folder(mdrive):
+    with pytest.raises(gdrive.DriveError, match="isn't a folder"):
+        gdrive.plan_move(["a"], "b")
+    assert mdrive.updates == []
+
+
+def test_cli_mv_dry_run_and_needs_a_target(mdrive):
+    from ko.cli import app
+
+    r = CliRunner().invoke(app, ["drive", "mv", "a", "dest", "-n"])
+    assert r.exit_code == 0 and "move\ta.pdf\tInbox → Archive" in r.stdout and mdrive.updates == []
+    assert CliRunner().invoke(app, ["drive", "mv", "a"]).exit_code == 2
+
+
+def test_find_escapes_quotes_and_names_parents(mdrive):
+    found = gdrive.find("O'Brien")
+    assert "name contains 'O\\'Brien'" in mdrive.q
+    gdrive.find("acme invoice")
+    assert "name contains 'acme' and name contains 'invoice'" in mdrive.q
+    assert [(f.name, f.parent, f.folder) for f in found] == [("Archive", "My Drive", True), ("Archive notes", "shared with you", False)]
+
+
+
+def test_push_a_missing_path_fails_loud(drive, tmp_path):
+    from ko.cli import app
+
+    r = CliRunner().invoke(app, ["drive", "push", str(tmp_path / "typo.pdf"), "root"])
+    assert r.exit_code == 2 and "doesn't exist" in r.output
+
+
+def test_partial_downloads_are_never_pushed(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.pdf.ko-tmp").write_text("half")
+    assert gdrive._local_files(tmp_path) == [Path("a.txt")]
+
+
+def test_pull_adopts_the_same_edit_made_on_both_sides(drive, tmp_path):
+    # e.g. `ko drive push dir/readme.txt <folder>` replaced it on Drive: same bytes, no conflict
+    dest = tmp_path / "acme"
+    gdrive.pull("root", dest)
+    drive.tree["root"][0] = _bin("f1", "readme.txt", b"hello v2", T2)
+    (dest / "readme.txt").write_bytes(b"hello v2")
+    res = gdrive.pull("root", dest)
+    assert res.conflicts == [] and "readme.txt" in [f.rel.as_posix() for f in res.skipped]
+    assert gdrive.pull("root", dest).skipped  # and it's tracked again: a no-op next time
+
+
+@pytest.mark.parametrize("url", [
+    "https://docs.google.com/presentation/d/1AbC_d-9/edit",
+    "https://docs.google.com/forms/d/1AbC_d-9/viewform",
+    "https://drive.google.com/open?id=1AbC_d-9",
+    "https://drive.google.com/file/d/1AbC_d-9/view",
+    "https://drive.google.com/drive/folders/1AbC_d-9",
+    "1AbC_d-9",
+])
+def test_any_id_reads_every_kind_of_link(url):
+    assert gdrive._any_id(url) == "1AbC_d-9"
+
+
+class _PushDrive:
+    """files().get / list for plan_push_file: a folder holding `same`, plus files by id."""
+
+    def __init__(self, same):
+        self.same = same
+        self.meta = {
+            "dir": {"id": "dir", "name": "Reports", "mimeType": FOLDER, "parents": ["root"]},
+            "root": {"name": "My Drive"},
+            **{f["id"]: f for f in same},
+        }
+
+    def files(self):
+        return self
+
+    def get(self, fileId, fields, supportsAllDrives):
+        return _Req(self.meta[fileId])
+
+    def list(self, q, **kw):
+        return _Req({"files": self.same})
+
+
+def _remote(fid, name, mime="application/pdf"):
+    return {"id": fid, "name": name, "mimeType": mime, "parents": ["dir"], "modifiedTime": T1,
+            "owners": [{"emailAddress": "ana@x.com"}], "lastModifyingUser": {"displayName": "Ana"}}
+
+
+@pytest.fixture
+def local_pdf(tmp_path):
+    p = tmp_path / "report.pdf"
+    p.write_bytes(b"%PDF")
+    return p
+
+
+def _push_plan(monkeypatch, same, path, target):
+    monkeypatch.setattr(gdrive, "service", lambda api, readonly=True, account=None: _PushDrive(same))
+    return gdrive.plan_push_file(path, target)
+
+
+def test_push_file_to_a_folder_creates_or_replaces_by_name(monkeypatch, local_pdf):
+    new = _push_plan(monkeypatch, [], local_pdf, "dir")
+    assert (new.file_id, new.folder, new.folder_id) == (None, "Reports", "dir")
+    old = _push_plan(monkeypatch, [_remote("r1", "report.pdf")], local_pdf, "dir")
+    assert (old.file_id, old.name, old.modified) == ("r1", "report.pdf", "2026-09-01 by Ana")
+
+
+def test_push_file_refuses_a_name_held_twice(monkeypatch, local_pdf):
+    with pytest.raises(gdrive.DriveError, match="twice"):
+        _push_plan(monkeypatch, [_remote("r1", "report.pdf"), _remote("r2", "report.pdf")], local_pdf, "dir")
+
+
+def test_push_file_by_id_replaces_that_file(monkeypatch, local_pdf):
+    plan = _push_plan(monkeypatch, [_remote("r1", "Q3 report.PDF")], local_pdf, "https://drive.google.com/file/d/r1/view")
+    assert (plan.file_id, plan.folder) == ("r1", "Reports")
+
+
+def test_push_file_refuses_a_different_kind_of_file(monkeypatch, local_pdf):
+    with pytest.raises(gdrive.DriveError, match="different kind"):
+        _push_plan(monkeypatch, [_remote("x1", "budget.xlsx", "application/vnd.ms-excel")], local_pdf, "x1")
+
+
+def test_push_file_never_overwrites_google_files(monkeypatch, local_pdf):
+    with pytest.raises(gdrive.DriveError, match="doesn't overwrite"):
+        _push_plan(monkeypatch, [_remote("g1", "report", DOC)], local_pdf, "g1")
+
+
+def test_move_failing_part_way_names_what_moved(mdrive):
+    from googleapiclient.errors import HttpError
+
+    mdrive.meta["c"] = {"id": "c", "name": "c.pdf", "mimeType": "application/pdf", "parents": ["inbox"]}
+    real = mdrive.update
+
+    def update(fileId, **kw):
+        if fileId == "c":
+            raise HttpError(type("R", (), {"status": 403, "reason": "Forbidden"})(), b"{}")
+        return real(fileId=fileId, **kw)
+
+    mdrive.update = update
+    with pytest.raises(gdrive.DriveError, match="moved before it: a.pdf"):
+        gdrive.move(gdrive.plan_move(["a", "c"], "dest"))
