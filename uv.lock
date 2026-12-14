@@ -882,7 +882,7 @@ wheels = [
 
 [[package]]
 name = "kotools"
-version = "2026.11.13"
+version = "2026.12.14"
 source = { editable = "." }
 dependencies = [
     { name = "airportsdata" },

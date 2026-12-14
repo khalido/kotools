@@ -91,10 +91,10 @@ ko x search "claude code" --list ai --days 90     # my AI list, 3 months back
 ## Install
 
 ```bash
-uv tool install kotools     # or one-off, no install: uvx kotools
+uv tool install --python 3.15 kotools     # or one-off, no install: uvx --python 3.15 kotools
 ```
 
-The package is `kotools`; the command it installs is **`ko`**. Run `ko doctor` first to see what's set up.
+The package is `kotools`; the command it installs is **`ko`**. It needs Python 3.15, which `--python 3.15` makes uv download if you don't have it. Run `ko doctor` first to see what's set up.
 
 **For development** (editable clone):
 
@@ -158,9 +158,9 @@ Everything else is never registered: it's absent from `ko --help` and fails with
 The console links take `?project=<project-id>`: paste your project ID, or keep the project selected in the console's top bar. The gcloud CLI can do step 2; steps 3 and 4 are console-only.
 
 1. **Create a Google Cloud project**: https://console.cloud.google.com/projectcreate. Note its project ID (e.g. `kotools-500611`).
-2. **Enable the APIs** in the [API Library](https://console.cloud.google.com/apis/library?project=<project-id>): Google Sheets, Google Docs, Google Calendar, Gmail (reads are read-only; `gmail.compose` adds drafts; sending is opt-in) and Google Drive. With gcloud:
+2. **Enable the APIs** in the [API Library](https://console.cloud.google.com/apis/library?project=<project-id>): Google Sheets, Google Docs, Google Calendar, Gmail (reads are read-only; `gmail.compose` adds drafts; sending is opt-in), Google Drive, People API (`ko contacts`), YouTube Data API (your subscriptions) and, for `ko nb`, the Gemini Notebook API. With gcloud:
    ```
-   gcloud services enable sheets.googleapis.com docs.googleapis.com calendar-json.googleapis.com gmail.googleapis.com drive.googleapis.com
+   gcloud services enable sheets.googleapis.com docs.googleapis.com calendar-json.googleapis.com gmail.googleapis.com drive.googleapis.com people.googleapis.com youtube.googleapis.com notebook.googleapis.com
    ```
 3. **Configure and publish the OAuth consent screen** in the [Auth Platform overview](https://console.cloud.google.com/auth/overview?project=<project-id>): app name, support email, **User type: External**. Then [Audience](https://console.cloud.google.com/auth/audience?project=<project-id>) → **Publish app**. This step decides how long your refresh token lasts:
    - **Workspace accounts only:** choose **Internal**. No token expiry, no publishing. Internal can't authorize a personal Gmail, so pick External if you need both.
@@ -185,6 +185,10 @@ ko google auth sfl-app --service-account ~/Downloads/key.json
 ```
 
 This copies the key to `~/.local/state/ko/google_sa_sfl-app.json` (owner-only, in state rather than the config dir, since the key authenticates on its own) and prints its `client_email`. Share the files it needs with that address, then pass `-a sfl-app`. No browser, no token. `ko google logout sfl-app` removes it. Gmail and personal calendars need domain-wide delegation; sharing alone won't reach them.
+
+### Google's rule for AI agents (from 1 Feb 2027)
+
+From 1 Feb 2027, Google's terms require AI agents to reach Workspace data through Google's own MCP servers. I built ko's Google commands for me to drive at a shell, and that use stays on Google's regular APIs. Agents that call `ko gmail`, `cal`, `drive`, `gsheets` or `gdocs` over bash fall under the rule. How ko serves them, through Google's MCP where it covers the job, is open in [#4](https://github.com/khalido/kotools/issues/4); the rule and its sources are in [docs/google-mcp.md](https://github.com/khalido/kotools/blob/main/docs/google-mcp.md).
 
 ### Markdown ↔ Google Docs (`ko gdocs`)
 

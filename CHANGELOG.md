@@ -13,13 +13,17 @@ Cut a release with the repo's `/release` skill.
 
 ## [Unreleased]
 
+## [2026.12.14] - 2026-12-14
+
+Drive and Sheets for working with a lab (find, move, push one file, style, changes, comments), Exa-powered `ko flight` and `ko news`, and new readers: WhatsApp, Reddit, Polymarket, `llms.txt`, coding-agent usage.
+
 ### Added
 - `ko drive find <name>` finds folders and files by name, with the folder each sits in. `ko drive ls <folder> -1` lists one level, subfolders included, and `root` means My Drive. `ko drive mv <item>... <folder>` moves files or folders, keeping ids and links; it confirms first, since a moved file takes on the new folder's sharing. `pull -n` shows the download size, and `ls --json` adds each file's real `name`.
-- `ko drive push <file> <folder>` uploads one file, or replaces the file of that name in place (same id and link); the confirm shows its owner and last edit. Google Docs, Sheets and Slides are never overwritten, and neither is a file of another type. `ko drive info <id>` gives a file's path, owner, last edit, link and who has access; `ko drive mkdir <name> [parent]` makes a folder or finds the one already there.
+- `ko drive push <file> <folder>` uploads one file, or replaces the file of that name in place (same id and link); the confirm shows its owner and last edit. Google files (Docs, Sheets, Slides…) are never overwritten, and neither is a file with another extension. `ko drive info <id>` gives a file's path, owner, last edit, link and who has access; `ko drive mkdir <name> [parent]` makes a folder or finds the one already there.
 - `ko gsheets style <sheet> <tab>`: the house style for a table in one command: bold filled header (`--header N` for a header below a title), frozen to it, text wrapped, columns fitted to their text or set with `--widths 60,110,200`, and `--dropdown C=Open,Done` for a column's allowed values. `ko gsheets batch <sheet>` sends Sheets API `batchUpdate` requests as-is from stdin or a file, with `"sheetId": "Tab name"` allowed; a request that deletes needs `--yes`. `ko gsheets new --folder <id>` creates the sheet in that folder. `ko gsheets changes <sheet> --since 3d` lists who saved the sheet and when, with the cells each save changed (`Tab!B4: Open → Done`; an added or removed row is one line), from Drive's revision history; `--tab` for one tab.
 - `ko gsheets comment <sheet> 'Lab!B4' "text" --assign ana@x.com` comments on a cell, assigned to someone so Google emails them (`+email` in the text mentions someone); `ko gsheets reply <sheet> <id> "text" --resolve` answers and closes a thread; `ko gsheets comments <sheet>` lists open threads with their tab and cell (`--resolved` for all).
 - `ko news <topic>`: recent news, newest first, one line per article (date, outlet, headline) plus the key passage. `--days` sets the window (default 7). `ko exa search --help` now says search is live too: news within minutes, and structured pages for weather, transit, sports, markets and flights.
-- `ko flight` runs on Exa's flight library ($0.001 a page). `ko flight EK414` shows every leg, gates, delays and the baggage belt; `ko flight SYD` is the departures board from 30 minutes ago to three hours ahead (`board --from 6-9 --arrivals` for other hours, another day, or arrivals); `ko flight trip SYD MEL --nonstop` lists the flights between two places, nonstops with fares. OAG is now the fallback for the card, used only when Exa fails and its key is set. **Breaking:** `ko flight --json` drops the top-level `departure`, `arrival` and `updated_at` (each leg has them) and adds `delay_min` and `codeshares`.
+- `ko flight` runs on Exa's flight library ($0.001 a page). `ko flight EK414` shows every leg, gates, delays and the baggage belt; `ko flight SYD` is the departures board from 30 minutes ago to three hours ahead (`board --from 6-9 --arrivals` for other hours, another day, or arrivals); `ko flight trip SYD MEL --nonstop` lists the flights between two places, nonstops with fares. OAG is now the fallback for the card, used only when Exa fails and its key is set. **Breaking:** `ko flight --json` drops the top-level `departure`, `arrival` and `updated_at` (legs carry `departure` and `arrival`; `updated_at` is gone), adds `delay_min` and `codeshares`, and `source` is `exa` unless OAG answered.
 - `ko hn item --chars N`: comments in rank order until N characters of comment text, whole comments only, so a summary job gets a predictable amount of thread.
 - `ko wa` (alias `whatsapp`): WhatsApp through [wacli](https://wacli.sh), with ko as a linked device. `ko wa` lists chats; `ko wa <chat>...` reads one or more chats as one timeline; `--from <name>` reads one person across chats; `search` finds messages; `get` downloads a file, and `-t` turns a voice note into English text. `send` is opt-in and confirms first. `ko wa me` messages me, headed with the project and agent that sent it. Reads sync first when the archive is over 15 minutes old.
 - `[commands] enabled = [...]` in `config.toml` registers just those commands (plus `doctor` and `logs`): the rest vanish from `ko --help` and `ko ai`'s tools, and calling one says it's turned off on this machine. An unknown name is an error at startup; `ko doctor` shows the list.
@@ -33,35 +37,43 @@ Cut a release with the repo's `/release` skill.
 - `ko book "<title>"`: which book it is (Open Library) and its critical reviews (Exa); `ko tv "<title>" -r` adds critics' reviews to the movie/TV card, using TMDB's exact title and year.
 - `ko movie <title>`: `ko tv` limited to films; `ko movie --now` lists what's in Australian cinemas. The TMDB token is also read from `TMDB_TOKEN`.
 - `ko tv` / `ko movie` cards add the Australian classification, runtime, genres, director or creators, top cast, Australian cinema and digital release dates (or series status, seasons and next episode), and the official trailer. `[tmdb] my_providers` in config.toml lists your services first, marked ✓.
-- `ko decide --each`: a piped JSON array is judged row by row; yes/no questions on Jev go 20 rows to a request (about a quarter of the tokens; clear-cut answers match one-at-a-time), other kinds one call per row. A row that fails gets an error and the rest carry on. Over 200 rows asks for `--yes`. A piped array without the flag is judged whole, with a note.
+- `ko decide --each`: a piped JSON array is judged row by row; yes/no questions on Jev go 20 rows to a request (about a quarter of the tokens; clear-cut answers match one-at-a-time), other kinds one call per row. A row that fails gets an error and the rest carry on. Over 200 rows asks for `--yes`. A piped array without the flag is judged whole, with a note. TSV adds a `url` column when the rows have one.
 - `ko gmail draft delete <id>`: shows the draft and confirms (`--yes` when not on a terminal); it skips Trash.
 - `ko book` shows the book's description and subjects from Open Library. `ko ai` and `ko agent tv` gain critics' reviews, what's in cinemas, and books.
+- `ko reddit search|thread` (bare `ko reddit <keywords>|<url>`): Reddit through its official app-only API (`REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET`); `ko fetch` and `ko ai` use it for Reddit too.
+- `ko llms <site|pkg|owner/repo|dir>`: a target's `/llms.txt` (`--full`, `-g` to grep, `-l` for links); a directory probes every dependency.
+- `ko pkg info owner/repo` looks up a GitHub repo; npm packages show dist-tags and peer dependencies, and the locked version is read from `pnpm-lock.yaml` and `bun.lock` too. `ko fetch` of a GitHub issue or PR gives its body and comments through the API.
+- `ko arxiv info <id>`; `arxiv search --cat --since --long`; `arxiv fetch --sections 'Abstract,Method' --tree`. `ko papers search` gains `--since/--until`, `--sort`, `--oa`, `--type` and `--long`; `ko papers bib <ref>` prints BibTeX.
+- `ko hf models [query]`: trending open-weight models (`-s`, `-a`, `-t`, `-L gguf|mlx`); `ko hf top --week/--month`. `ko hn search --comments|--show|--ask|-d`, `ko hn item --depth`.
+- `ko exa search --days N --objective "<goal>"`; `ko x --long`, and long posts arrive whole; `ko mcp call --arg n:=10` passes typed arguments.
+- `ko gmail thread` shows To and attachments and renders HTML-only mail as Markdown; `--md -` reads the body from stdin; `--account <tag>` works on every Google subcommand that calls Google, and so does `-a`, except on `gmail draft`, where `-a` is `--attach`; `ko cal add` and `ko tt` take `'2026-12-20 14:30'`.
 
 ### Changed
 - `ko drive ls` and `pull` list subfolders in parallel and download eight files at a time: 41 files in 17 folders went from 8 s to 2.6 s to list and from 63 s to 11 s to download.
 - **Breaking:** `ko exa search --json` (and `ko news --json`) drop `score`. Exa no longer sends it, so it was always 0.
-- Every `ko` command starts faster: Google's libraries and liteparse now load only when a command uses them (`ko hn --help` 333 → 205 ms on this Mac).
+- Google's libraries and liteparse load only when a command uses them, so the rest start faster (`ko hn --help` ~212 → ~143 ms on this Mac).
 - `ko fetch` preserves code-block language hints (`class="language-*"`, `data-language`, `lang`) across highlighter cleanup so trafilatura 2.4 emits language-tagged fences (```` ```python ````); `ko ai` lazy-loads `ko.fetch` to skip trafilatura's ~78 ms import until `fetch_url` is called.
 - `ko ai` is the one agent: it loads a research, code or what-to-watch how-to when a question needs one. `ko agent research|repo|tv` still work, as hidden aliases for `ko ai` (basic tier, so `-m smart` for the old research default); their memory moved into `ko ai`'s. Each run has a budget, $1 by default (`--budget`, `[agents] budget`): it winds down to an answer before going over. Tool results over 20k characters (whole papers) are saved to disk and read back in parts instead of being re-sent with every request; a smart research question went from $1.84-$3.72 to $0.71.
 - `ko ai` catches a run that keeps repeating the same tool call, result or text, tells the model to change approach, and says so on stderr (`[note] loop: …`).
-- `ko gmail draft update` keeps the draft's attachments (it used to refuse, or drop them with `--force`); `--attach` adds files, `--drop-attachments` removes the old ones. Images shown inline by the old body are dropped and listed.
+- **Breaking:** `ko gmail draft update` keeps the draft's attachments, and its `--force` flag is gone (it used to refuse, or drop them with `--force`); `--attach` adds files, `--drop-attachments` removes the old ones. Images shown inline by the old body are dropped and listed.
 - Inline images in `ko gmail` `--md` drafts show at most 800px wide, and narrower to fit a phone, like Gmail's "Best fit"; an `<img>` that sets its own width or height is left alone.
 - `ko gmail draft show` prints the body as Markdown, images in place, inline images counted apart from attachments (no more "noname"); it warns when an image only links to your Gmail, which recipients can't open.
-- `ko decide -f` reads `.json` files.
 - `ko llm` and `ko decide` say on stderr when stdin is an open pipe with nothing in it, instead of waiting silently.
 - Telemetry (`[telemetry] enabled = true`) fails loud: without `POSTHOG_API_KEY` the first LLM call stops with a clean error instead of skipping silently. Tracing now starts at the first model call, so commands that never call a model never load OpenTelemetry. `ko doctor` shows the key source and whether content is sent; image and video parts are never exported.
-- `ko exa search` shows each hit's highlights by default, sized by Exa with no cap (`--summary` for a blurb, about $0.001 a result extra); `--type lite` costs about half; each search and `ko exa get` prints its cost on stderr. The agents' `exa_search` asks for an `objective`, as Exa recommends.
+- `ko exa search` shows each hit's highlights by default instead of a summary, sized by Exa with no cap (`--summary` for a blurb, about $0.001 a result extra); `--type lite` costs about half; each search and `ko exa get` prints its cost on stderr. The agents' `exa_search` asks for an `objective`, as Exa recommends.
+- `ko --help` groups commands into panels. Bare shortcuts work with flags first (`ko hn --json 123`), and search queries take plain words, no quotes.
+- **Breaking:** `ko fetch -o <file>` (and the other `-o` writers) print the written path on stdout.
 
 ### Fixed
 - `ko fetch` no longer returns archive.today's captcha page as the article. It checks archive.today's capture list first, so "never captured" and "blocked" are told apart; a Wayback copy of a Cloudflare challenge is refused too.
 - `ko llm -f` takes any audio format, WhatsApp's OGG voice notes included. Before, only WAV and MP3 got through, and Gemini refused even those.
-- Closed stdout (`ko --help | head`, `ko prompt | head`, etc.) now exits 0 cleanly without logging an error event, instead of exiting 1 via Rich/Typer's EPIPE handler.
+- A closed stdout (`ko --help | head`, `ko gmail … | head`) exits 0 cleanly, instead of exiting 1 or being reported as a Google network error.
 - Silenced `trafilatura`'s `urllib3` SOCKS `DependencyWarning` on stderr (caused by `trafilatura.downloads` importing `urllib3.contrib.socks` even though `ko` only uses `trafilatura.extract` and `httpx2`).
 - Inline images in `ko gmail` `--md` drafts survive sending from Gmail's web UI. Without a filename and `X-Attachment-Id`, Gmail swapped each one for a link only the sender could open, so recipients saw broken images.
 - `ko ai` in a terminal no longer stops at the model's first "let me check" line; piped, it prints the whole answer, not just the last message.
 - `-m basic|medium|smart` works wherever `-m` does; it was passed through as a model name.
-- A closed stdout (`ko gmail … | head`) is no longer reported as a Google network error.
 - `ko models info` lists an HN outage under unavailable instead of crashing.
+- Smaller fixes: `ko gmail from "First Last"` quotes the name; `ko pdf` headings and TOC drop inline markup, and a leading comment or YAML block no longer hides the first heading; `ko contacts` with no match suggests `--other`; `ko publish up` warns when a PIN-gated site answers without the PIN challenge; `ko decide -f rows.json` no longer fails with "unsupported file format".
 
 ## [2026.11.13] - 2026-11-13
 
@@ -288,7 +300,8 @@ things, `--json` where structure matters.
 - **Agent contract** (AGENTS.md): stdout=data / stderr=notes, exit 0/1/2,
   `--json` errors as `{error, code}`, bare-arg shortcuts.
 
-[Unreleased]: https://github.com/khalido/kotools/compare/v2026.11.13...HEAD
+[Unreleased]: https://github.com/khalido/kotools/compare/v2026.12.14...HEAD
+[2026.12.14]: https://github.com/khalido/kotools/compare/v2026.11.13...v2026.12.14
 [2026.11.13]: https://github.com/khalido/kotools/compare/v2026.11.7...v2026.11.13
 [2026.11.7]: https://github.com/khalido/kotools/compare/v2026.7.27...v2026.11.7
 [2026.7.27]: https://github.com/khalido/kotools/compare/v2026.7.14...v2026.7.27
