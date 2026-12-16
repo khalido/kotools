@@ -36,7 +36,7 @@ from pathlib import Path
 import httpx2 as httpx
 
 from ko import config, frontmatter
-from ko.dirs import state_dir
+from ko.dirs import state_dir, write_atomic
 
 COMPAT_DATE = "2026-06-01"
 WRANGLER_CONFIG = "wrangler.jsonc"
@@ -118,8 +118,8 @@ def _repo_wrangler() -> Path | None:
 def wrangler_source() -> str:
     """Where wrangler resolves from — for `ko doctor`. 'env'|'local'|'path'|'npx'|'none'.
     A pip-installed user has no repo-local install → resolves to 'path' or 'npx wrangler@4'."""
-    if os.environ.get("KO_WRANGLER"):
-        return "env"
+    if override := os.environ.get("KO_WRANGLER"):
+        return "env" if shutil.which(override) else "none"
     if _repo_wrangler():
         return "local"
     if shutil.which("wrangler"):
@@ -168,20 +168,17 @@ def _npm_install(folder: Path) -> None:
 
 
 def cf_creds() -> tuple[str | None, str | None]:
-    """Cloudflare (token, account_id) for wrangler. ko's own `KO_CLOUDFLARE_*` vars win
-    (kept distinct so they don't clash across multiple CF accounts), then config.toml
-    `[publish]`, then wrangler's standard `CLOUDFLARE_*`."""
-    token = (
-        os.environ.get("KO_CLOUDFLARE_API_TOKEN")
-        or config.get("publish", "api_token")
-        or os.environ.get("CLOUDFLARE_API_TOKEN")
+    """Cloudflare (token, account_id) for wrangler, as a pair from ONE source: ko's own
+    `KO_CLOUDFLARE_*` vars (kept distinct so they don't clash across CF accounts), then
+    config.toml `[publish]`, then wrangler's standard `CLOUDFLARE_*`. The first source with
+    a token wins, with that source's account id, so one account's token never pairs with
+    another's id."""
+    sources = (
+        (os.environ.get("KO_CLOUDFLARE_API_TOKEN"), os.environ.get("KO_CLOUDFLARE_ACCOUNT_ID")),
+        (config.get("publish", "api_token"), config.get("publish", "account_id")),
+        (os.environ.get("CLOUDFLARE_API_TOKEN"), os.environ.get("CLOUDFLARE_ACCOUNT_ID")),
     )
-    account = (
-        os.environ.get("KO_CLOUDFLARE_ACCOUNT_ID")
-        or config.get("publish", "account_id")
-        or os.environ.get("CLOUDFLARE_ACCOUNT_ID")
-    )
-    return token, account
+    return next(((t, a or None) for t, a in sources if t), (None, None))
 
 
 def _cf_env() -> dict:
@@ -259,10 +256,18 @@ class WorkerNotFound(PublishError):
         super().__init__(msg, code="not_found")
 
 
-def delete_worker(name: str) -> None:
-    """Delete Worker `name` from the account (`force` also detaches custom domains, which
-    removes their DNS records). Raises PublishError with the reason on any failure."""
+def delete_worker(name: str, *, force: bool = False) -> None:
+    """Delete Worker `name` from the account (the API's `force` also detaches custom domains,
+    which removes their DNS records). Only a Worker ko published from this machine (in the
+    registry) unless `force`: the token can delete any Worker on the account, production
+    ones included. Raises PublishError with the reason on any failure."""
     check_worker_name(name)
+    if not force and not any(v.get("name") == name for v in registry().values()):
+        raise PublishError(
+            f"{name!r} isn't a site ko published from this machine; it may be another Worker "
+            "on your account. Use --force to delete it anyway.",
+            code="usage",
+        )
     token, account = cf_creds()
     if not (token and account):
         raise PublishError("Cloudflare creds not set", code="auth", fix="ko doctor")
@@ -288,7 +293,7 @@ def forget(name: str) -> list[str]:
     for k in gone:
         del reg[k]
     if gone:
-        _registry_file().write_text(json.dumps(reg, indent=2))
+        write_atomic(_registry_file(), json.dumps(reg, indent=2))
     return gone
 
 
@@ -493,8 +498,9 @@ def build_config(name: str, domain: str | None, spa: bool = True) -> dict:
             "not_found_handling": "single-page-application" if spa else "404-page",
         },
     }
-    if domain:
+    if domain:  # the custom domain only: no second copy live on *.workers.dev
         cfg["routes"] = [{"pattern": f"{name}.{domain}", "custom_domain": True}]
+        cfg["workers_dev"] = False
     return cfg
 
 
@@ -521,8 +527,9 @@ def build_hono_config(name: str, domain: str | None, pin: str | None = None) -> 
     }
     if pin:
         cfg["vars"] = {"KO_PIN": pin}
-    if domain:
+    if domain:  # the custom domain only: no second copy live on *.workers.dev
         cfg["routes"] = [{"pattern": f"{name}.{domain}", "custom_domain": True}]
+        cfg["workers_dev"] = False
     return cfg
 
 
@@ -616,7 +623,7 @@ def config_name(folder: Path) -> str | None:
 def config_route(folder: Path) -> str | None:
     """The custom-domain route pattern from a folder's wrangler config, if it has one."""
     for route in _read_config(folder).get("routes") or []:
-        if isinstance(route, dict) and route.get("pattern"):
+        if isinstance(route, dict) and route.get("pattern") and route.get("custom_domain"):
             return route["pattern"]
     return None
 
@@ -736,10 +743,18 @@ def _registry_file() -> Path:
 
 
 def registry() -> dict:
+    path = _registry_file()
     try:
-        return json.loads(_registry_file().read_text())
-    except OSError, ValueError:
+        text = path.read_text()
+    except FileNotFoundError:
         return {}
+    try:
+        reg = json.loads(text)
+    except ValueError:
+        reg = None
+    if not isinstance(reg, dict):  # read as {}, it would hide every site from list and rm
+        raise PublishError(f"{path} is corrupt: fix it, or delete it to start over", code="config")
+    return reg
 
 
 def _record(folder: Path, name: str, url: str) -> None:
@@ -748,7 +763,7 @@ def _record(folder: Path, name: str, url: str) -> None:
     # one Worker, one folder: the last to deploy a name owns it (a --force takeover drops the rest)
     reg = {k: v for k, v in registry().items() if v.get("name") != name}
     reg[str(folder)] = {"name": name, "url": url, "updated_at": _now()}
-    _registry_file().write_text(json.dumps(reg, indent=2))
+    write_atomic(_registry_file(), json.dumps(reg, indent=2))
 
 
 def _now() -> str:

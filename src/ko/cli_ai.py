@@ -1310,6 +1310,9 @@ def publish_rm(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="skip the confirm (required when not a TTY)"
     ),
+    force: bool = typer.Option(
+        False, "--force", help="delete a Worker ko didn't publish from this machine"
+    ),
 ) -> None:
     """Delete a published site from Cloudflare and forget it locally.
 
@@ -1337,7 +1340,7 @@ def publish_rm(
         else:
             _die("refusing to delete without a TTY — pass --yes", code="usage")
     try:
-        publish_mod.delete_worker(name)
+        publish_mod.delete_worker(name, force=force)
     except publish_mod.WorkerNotFound:
         if publish_mod.forget(name):
             typer.echo(

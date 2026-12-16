@@ -13,6 +13,17 @@ Cut a release with the repo's `/release` skill.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** `ko publish rm` deletes only sites ko published from this machine; `--force` deletes any other Worker on the account.
+- New `ko publish` sites on a custom domain no longer stay live on `*.workers.dev` too.
+
+### Fixed
+- `ko publish`: the Cloudflare token and account id come from one source, never mixed. A corrupt `publish.json` is an error instead of an empty list.
+- `ko doctor` says when `rm` and `list --cf` can't work (no token, or no account id).
+
+### Removed
+- `ko prompt publish`: it was out of date; `ko publish --help` is the guide.
+
 ## [2026.12.14] - 2026-12-14
 
 Drive and Sheets for working with a lab (find, move, push one file, style, changes, comments), Exa-powered `ko flight` and `ko news`, and new readers: WhatsApp, Reddit, Polymarket, `llms.txt`, coding-agent usage.

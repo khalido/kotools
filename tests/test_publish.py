@@ -290,7 +290,9 @@ def test_account_workers_none_without_creds(monkeypatch):
     assert publish.worker_domains() == {}  # never blocks
 
 
-def test_delete_worker_force_and_404(monkeypatch):
+def test_delete_worker_force_and_404(monkeypatch, tmp_path):
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
+    publish._record(tmp_path / "site", "mysite", "https://mysite.example")
     monkeypatch.setattr(publish, "cf_creds", lambda: ("tok", "acct"))
     seen = {}
 
@@ -307,7 +309,7 @@ def test_delete_worker_force_and_404(monkeypatch):
         publish.httpx, "delete", lambda url, **kw: _Resp(status_code=404)
     )
     try:
-        publish.delete_worker("ghost")
+        publish.delete_worker("ghost", force=True)
         raise AssertionError("expected RuntimeError for a missing worker")
     except RuntimeError as e:
         assert "no Worker named" in str(e)
@@ -762,13 +764,19 @@ def test_rm_existing_folder_without_config_is_an_error(cli, tmp_path):
 
 def test_rm_folder_uses_its_top_level_name_not_a_commented_one(cli, tmp_path):
     _hand_edited(tmp_path)
-    result = cli.run(app, ["publish", "rm", "app", "--yes"])
+    result = cli.run(app, ["publish", "rm", "app", "--yes", "--force"])
     assert result.exit_code == 0, result.output
     assert [u.rsplit("/", 1)[-1] for u in cli.deleted] == ["real"]
 
 
+def test_rm_refuses_a_worker_it_did_not_publish(cli):
+    result = cli.run(app, ["publish", "rm", "foo", "--yes"])
+    assert result.exit_code == 2 and "--force" in result.output
+    assert cli.deleted == []
+
+
 def test_rm_plain_worker_name(cli):
-    assert cli.run(app, ["publish", "rm", "foo", "--yes"]).exit_code == 0
+    assert cli.run(app, ["publish", "rm", "foo", "--yes", "--force"]).exit_code == 0
     assert cli.deleted[0].endswith("/workers/scripts/foo")
 
 
@@ -824,3 +832,41 @@ def test_config_with_wrong_shapes_fails_clean(tmp_path):
     assert publish.config_pin(tmp_path) is None
     with pytest.raises(publish.PublishError, match="directory"):
         publish._served_dir(tmp_path)
+
+
+def test_delete_worker_refuses_a_worker_ko_did_not_publish(monkeypatch, tmp_path):
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(publish, "cf_creds", lambda: ("tok", "acct"))
+    called = []
+    monkeypatch.setattr(publish.httpx, "delete", lambda url, **kw: called.append(url) or _Resp(status_code=200))
+    with pytest.raises(publish.PublishError, match="--force"):
+        publish.delete_worker("prod-api")  # the token could delete any Worker on the account
+    assert not called
+    publish.delete_worker("prod-api", force=True)
+    assert called
+
+
+def test_corrupt_registry_fails_loud(monkeypatch, tmp_path):
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
+    assert publish.registry() == {}  # no file yet: nothing published
+    (tmp_path / "publish.json").write_text("{not json")
+    with pytest.raises(publish.PublishError, match="corrupt"):
+        publish.registry()
+
+
+def test_custom_domain_turns_off_workers_dev():
+    for cfg in (publish.build_config("a", "example.com"), publish.build_hono_config("a", "example.com")):
+        assert cfg["workers_dev"] is False  # one live URL, not two
+    for cfg in (publish.build_config("a", None), publish.build_hono_config("a", None)):
+        assert "workers_dev" not in cfg
+
+
+def test_cf_creds_come_as_a_pair_from_one_source(monkeypatch):
+    for k in ("KO_CLOUDFLARE_API_TOKEN", "KO_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(publish.config, "get", lambda s, k, d=None: {"account_id": "mine"}.get(k, d))
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "client-token")
+    assert publish.cf_creds() == ("client-token", None)  # never the client's token with my account
+    monkeypatch.setenv("KO_CLOUDFLARE_API_TOKEN", "ko-token")
+    monkeypatch.setenv("KO_CLOUDFLARE_ACCOUNT_ID", "ko-acct")
+    assert publish.cf_creds() == ("ko-token", "ko-acct")

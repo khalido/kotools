@@ -75,13 +75,16 @@ def _publish_status() -> Status:
     from . import publish
 
     source = publish.wrangler_source()
-    if not (publish.cf_creds()[0] or source == "none"):
-        return ("– no Cloudflare token (fine after `wrangler login`)", "yellow")
+    token, account = publish.cf_creds()
+    if source != "none" and not token:
+        return ("– no Cloudflare token: deploys after `wrangler login`; `rm`, `list --cf` need one", "yellow")
+    if source != "none" and not account:
+        return ("– Cloudflare token but no account id: `rm`, `list --cf` won't work", "yellow")
     return {
         "local": ("✓ repo-local", "green"),
         "path": ("✓ on PATH", "green"),
         "env": ("✓ KO_WRANGLER", "green"),
-        "npx": ("– via npx (run `npm install`)", "yellow"),
+        "npx": ("– via npx (`brew install wrangler` to skip it)", "yellow"),
     }.get(source, ("✗ no wrangler/npx", "red"))
 
 
@@ -164,7 +167,7 @@ def _settings() -> list[tuple[str, str, str]]:
         ("cal timezone", gcal.tz_name(), "config" if config.get("cal", "timezone") else "default"),
         ("x handle", _default_handle(), src("KO_X_HANDLE", "x", "handle")),
         ("google account", active_account(), src("KO_GOOGLE_ACCOUNT", "google", "account")),
-        ("publish domain", publish.publish_domain() or "(workers.dev)", "config" if config.get("publish", "domain") else "default"),
+        ("publish domain", publish.publish_domain() or "(workers.dev)", "config" if config.get("publish", "domain") is not None else "default"),
         ("my streaming", ", ".join(tmdb.my_providers()) or "(none)", "config" if tmdb.my_providers() else "default"),
     ]
 

@@ -9,7 +9,7 @@ from ko import prompt
 
 def test_packaged_briefs_present():
     names = prompt.names()
-    assert "sveltekit-app" in names and "ko-publish-site" in names
+    assert "sveltekit-app" in names and "yt-condense" in names
     p = prompt.get_prompt("sveltekit-app")
     assert p.source == "packaged" and p.description and p.body.startswith("#")
 
@@ -21,7 +21,7 @@ def test_get_unknown_raises():
 
 def test_short_tag_resolves_by_prefix_then_substring():
     assert prompt.get_prompt("research").name == "research-papers"  # prefix
-    assert prompt.get_prompt("publish").name == "ko-publish-site"  # substring
+    assert prompt.get_prompt("condense").name == "yt-condense"  # substring
     assert prompt.get_prompt("exa").name == "exa"  # exact still wins
 
 
@@ -43,7 +43,7 @@ def test_user_dir_overrides_packaged(tmp_path, monkeypatch):
     assert by_name["sveltekit-app"].source == "user"  # user wins
     assert by_name["sveltekit-app"].body == "local body\n"
     assert by_name["extra"].source == "user"  # local-only brief shows up
-    assert "ko-publish-site" in by_name  # packaged still present
+    assert "yt-condense" in by_name  # packaged still present
 
 
 def test_a_broken_brief_warns_only_when_it_is_the_one_used(monkeypatch, tmp_path, capsys):
