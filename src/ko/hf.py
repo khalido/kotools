@@ -211,16 +211,18 @@ def top(
     week: str | None = None,
     month: str | None = None,
 ) -> list[Paper]:
-    """Daily Papers feed, trending order. Pass at most one of `date` (YYYY-MM-DD / today / yesterday),
+    """Daily Papers feed: the latest in trending order, a past period by upvotes. Pass at most one of `date` (YYYY-MM-DD / today / yesterday),
     `week` (YYYY-Www / this / last), or `month` (YYYY-MM / this / last); default is the latest feed."""
     date, week, month = normalize_period(date=date, week=week, month=month)
-    params: dict = {"limit": n, "sort": "trending"}
+    params: dict = {"limit": n}
     if date:
         params["date"] = date
     elif week:
         params["week"] = week
     elif month:
         params["month"] = month
+    else:
+        params["sort"] = "trending"  # with a period, it makes the API ignore the period (2026-12-16)
     data = _get("/api/daily_papers", params).json()
     return [_paper(item["paper"]) for item in data]
 

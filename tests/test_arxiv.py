@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import arxiv
 import pytest
+import requests
 
 from ko import arxiv as arxiv_mod
 from ko.arxiv import SearchResult, search
@@ -83,16 +86,169 @@ def test_search_returns_recent_results():
     assert all(r.short_id for r in results)
 
 
-def test_fetch_takes_authors_from_the_api(monkeypatch):
-    md = '---\ntitle: "T"\nauthors: ["Ashish Vaswani", "Affiliation:", "Google Brain"]\n---\nbody'
-    monkeypatch.setattr(arxiv_mod, "client_results", lambda sq: iter([_fake("1706.03762", 1)]))
-    assert 'authors: ["A. Author"]' in arxiv_mod._fix_authors(md, "1706.03762")
+@pytest.fixture(autouse=True)
+def _fast_queue(monkeypatch):
+    monkeypatch.setattr(arxiv_mod, "_API_GAP", 0.0)
+    monkeypatch.setattr(arxiv_mod, "_API_BACKOFF", (0.0, 0.0))
 
-    def down(sq):
-        raise ConnectionError("arxiv down")
 
-    monkeypatch.setattr(arxiv_mod, "client_results", down)
-    assert arxiv_mod._fix_authors(md, "1706.03762") == md  # arxiv2md's line stays
+def _info(pid="2501.00001"):
+    return arxiv_mod.info(pid).short_id
+
+
+def test_results_are_cached_but_an_empty_answer_is_not(monkeypatch):
+    calls = []
+    answers = [[], [_fake("2501.00001", 1)]]
+    monkeypatch.setattr(arxiv_mod, "client_results", lambda sq: calls.append(sq) or answers.pop(0))
+    with pytest.raises(LookupError):
+        _info()
+    first = arxiv_mod.info("2501.00001")
+    assert arxiv_mod.info("2501.00001") == first  # dates survive the cache
+    assert len(calls) == 2
+
+
+def test_an_old_entry_is_fetched_again(monkeypatch):
+    calls = []
+    monkeypatch.setattr(arxiv_mod, "client_results", lambda sq: calls.append(sq) or [_fake("2501.00001", 1)])
+    _info()
+    entry = next((arxiv_mod.cache_dir() / "arxiv").glob("*.json"))
+    old = entry.stat().st_mtime - 7 * 3600
+    os.utime(entry, (old, old))
+    _info()
+    assert len(calls) == 2
+
+
+def _failing(monkeypatch, *errors):
+    """client_results raises each error in turn, then answers; returns the start time of each try."""
+    tries, left = [], list(errors)
+
+    def call(sq):
+        tries.append(time.time())
+        if left:
+            raise left.pop(0)
+        return [_fake("2501.00001", 1)]
+
+    monkeypatch.setattr(arxiv_mod, "client_results", call)
+    return tries
+
+
+def _http(status):
+    return arxiv.HTTPError("https://export.arxiv.org/api/query", 0, status)
+
+
+@pytest.mark.parametrize("error", [_http(429), _http(503), requests.ConnectionError("x"), requests.Timeout("x")])
+def test_a_passing_failure_is_retried_after_the_backoff(monkeypatch, error):
+    monkeypatch.setattr(arxiv_mod, "_API_BACKOFF", (0.3, 0.3))
+    tries = _failing(monkeypatch, error)
+    assert _info() == "2501.00001"
+    assert len(tries) == 2 and tries[1] - tries[0] >= 0.29
+
+
+def test_a_lasting_429_is_explained_and_slows_the_next_process(monkeypatch):
+    monkeypatch.setattr(arxiv_mod, "_API_BACKOFF", (0.1, 0.4))
+    tries = _failing(monkeypatch, _http(429), _http(429), _http(429))
+    with pytest.raises(arxiv_mod.ArxivError, match="limiting requests"):
+        _info()
+    assert len(tries) == 3
+    _info()
+    assert tries[3] - tries[2] >= 0.39
+
+
+def test_a_bad_query_is_not_retried_and_slows_nobody(monkeypatch):
+    monkeypatch.setattr(arxiv_mod, "_API_BACKOFF", (5.0, 5.0))
+    tries = _failing(monkeypatch, _http(400))
+    with pytest.raises(arxiv_mod.ArxivError, match="HTTP 400"):
+        _info()
+    _info()
+    assert len(tries) == 2 and tries[1] - tries[0] < 1
+
+
+def test_the_backoff_survives_a_killed_process(monkeypatch):
+    class Killed(BaseException):
+        pass
+
+    monkeypatch.setattr(arxiv_mod, "_API_GAP", 0.4)
+    tries = _failing(monkeypatch, Killed())
+    with pytest.raises(Killed):
+        _info()
+    _info()
+    assert tries[1] - tries[0] >= 0.39
+
+
+def test_parallel_requests_keep_the_gap_and_share_an_answer(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(arxiv_mod, "_API_GAP", 0.3)
+    tries = _failing(monkeypatch)
+    ids = ["2501.00001", "2501.00001", "2501.00002", "2501.00003"]
+    with ThreadPoolExecutor(4) as pool:  # each call opens its own lock file handle, as a process would
+        list(pool.map(_info, ids))
+    assert len(tries) == 3  # the same question is asked once
+    assert all(b - a >= 0.29 for a, b in itertools.pairwise(sorted(tries)))
+
+
+def test_a_queue_behind_a_failing_arxiv_blames_arxiv(monkeypatch):
+    import fcntl
+
+    monkeypatch.setattr(arxiv_mod, "_API_BACKOFF", (0.01, 5.0))
+    tries = _failing(monkeypatch, _http(503), _http(503), _http(503))
+    monkeypatch.setattr(arxiv_mod, "_DEADLINE", 0.3)
+    for _ in range(2):  # the second never sends: the wait left by the first is past its deadline
+        with pytest.raises(arxiv_mod.ArxivError, match="HTTP 503"):
+            _info()
+    assert len(tries) == 2
+    with open(arxiv_mod.cache_dir() / "arxiv-api.lock", "a+") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(arxiv_mod.ArxivError, match="HTTP 503"):
+            _info()
+
+
+@pytest.mark.parametrize("n", [0, 1001])  # the arxiv library reads 0 as no limit
+def test_search_refuses_what_one_request_cannot_return(n):
+    with pytest.raises(ValueError, match="1 to 1000"):
+        arxiv_mod.search("x", max_results=n)
+
+
+def test_cli_search_over_the_limit_is_a_usage_error():
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    r = CliRunner().invoke(app, ["arxiv", "search", "x", "-n", "1001", "--json"])
+    assert r.exit_code == 2 and json.loads(r.stderr)["code"] == "usage"
+
+
+def test_a_long_queue_gives_up_with_a_reason(monkeypatch, capsys):
+    import fcntl
+
+    monkeypatch.setattr(arxiv_mod, "_DEADLINE", 0.3)
+    with open(arxiv_mod.cache_dir() / "arxiv-api.lock", "a+") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(arxiv_mod.ArxivError, match="too many ko searches"):
+            _info()
+    assert capsys.readouterr().err == ""  # not a terminal: stderr holds only the error
+
+
+def test_authors_come_from_the_abstract_page(monkeypatch):
+    import httpx2 as httpx
+
+    page = (
+        '<meta name="citation_author" content="Vaswani, Ashish" />'
+        '<meta name="citation_author" content="O&#39;Neil, Pat" />'
+        '<meta name="citation_author" content="" /><meta name="citation_author" content="ATLAS Collaboration" />'
+    )
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(200, html=page, request=httpx.Request("GET", url)))
+    assert arxiv_mod._page_authors("1706.03762") == ["Ashish Vaswani", "Pat O'Neil", "ATLAS Collaboration"]
+
+    def down(url, **kw):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "get", down)
+    assert arxiv_mod._page_authors("1706.03762") is None
+    md = 'authors: ["Ashish Vaswani", "Affiliation:"]'
+    assert arxiv_mod._patch_authors(md, None) == md  # arxiv2md's line stays
 
 
 @pytest.mark.parametrize(
@@ -142,20 +298,49 @@ def test_search_allows_cat_without_query(monkeypatch):
     assert captured["q"].startswith("cat:cs.LG AND submittedDate:[")
 
 
-def test_client_results_sizes_page_to_request(monkeypatch):
-    seen = []
+def _feed(total, *ids):
+    entries = "".join(
+        f"<entry><id>http://arxiv.org/abs/{i}v1</id><title>t</title><summary>s</summary>"
+        "<updated>2025-01-01T00:00:00Z</updated><published>2025-01-01T00:00:00Z</published></entry>"
+        for i in ids
+    )
+    return (
+        '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">'
+        f"<opensearch:totalResults>{total}</opensearch:totalResults>{entries}</feed>"
+    ).encode()
 
-    class FakeClient:
-        def __init__(self, page_size=100, **kw):
-            seen.append(page_size)
 
-        def results(self, sq):
-            return iter([])
+def test_a_query_is_one_request_even_when_arxiv_counts_more_than_it_sends(monkeypatch, capsys):
+    urls = []
 
-    monkeypatch.setattr(arxiv, "Client", FakeClient)
-    list(arxiv_mod.client_results(arxiv.Search(query="x", max_results=5)))
-    list(arxiv_mod.client_results(arxiv.Search(id_list=["2501.11120"], max_results=1)))
-    assert seen == [5, 1]
+    def send(self, method, url, **kw):
+        urls.append(url)
+        resp = requests.Response()
+        resp.status_code, resp._content = 200, _feed(15, "2501.00001", "2501.00002")
+        return resp
+
+    monkeypatch.setattr(requests.Session, "request", send)
+    assert [r.short_id for r in search("x", max_results=300)] == ["2501.00001v1", "2501.00002v1"]
+    assert len(urls) == 1 and "max_results=300" in urls[0]
+    assert "there may be more" in capsys.readouterr().err
+    search("x", max_results=300)
+    assert len(urls) == 2  # a cut-short answer isn't cached
+    search("x", max_results=2)
+    search("x", max_results=2)
+    assert len(urls) == 3  # a full one is
+
+
+def test_requests_have_a_timeout(monkeypatch):
+    seen = {}
+
+    def slow(self, method, url, **kw):
+        seen.update(kw)
+        raise requests.Timeout("slow")
+
+    monkeypatch.setattr(requests.Session, "request", slow)
+    with pytest.raises(requests.Timeout):
+        list(arxiv_mod.client_results(arxiv.Search(query="x", max_results=5)))
+    assert seen["timeout"] == arxiv_mod._API_TIMEOUT
 
 
 def test_info_and_cli_json_not_found(monkeypatch):
@@ -196,7 +381,7 @@ def test_info_and_cli_json_not_found(monkeypatch):
 def test_fetch_fallback_ladder_html_hf_pdf(monkeypatch):
     big_html = "---\nauthors: [\"Noise\"]\n---\n" + ("x" * 2500)
     monkeypatch.setattr(arxiv_mod, "_ingest_html", lambda *a, **k: big_html)
-    monkeypatch.setattr(arxiv_mod, "_api_authors", lambda pid: ["Clean Author"])
+    monkeypatch.setattr(arxiv_mod, "_page_authors", lambda pid: ["Clean Author"])
     out = arxiv_mod.fetch("https://arxiv.org/abs/2501.11120v1")
     assert arxiv_mod.last_source == "arxiv-html"
     assert 'authors: ["Clean Author"]' in out

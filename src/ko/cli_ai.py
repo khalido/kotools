@@ -489,6 +489,8 @@ def _gather(inp: str) -> tuple[str, str]:
 
         url = inp if inp.startswith(("http://", "https://")) else f"https://{inp}"
         r = fetch_mod.fetch(url, save=False)
+        if r.warning:
+            typer.echo(f"[{inp}: {r.warning}]", err=True)
         # source alone ("live") makes several URL attachments indistinguishable — add the ref
         ref = re.sub(r"^https?://(www\.)?", "", inp)
         return f"{r.source}:{ref if len(ref) <= 48 else ref[:47] + '…'}", r.text

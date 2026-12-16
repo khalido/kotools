@@ -710,7 +710,7 @@ def test_cli_fetch_json_keeps_order_and_reports_failures(monkeypatch):
     r = CliRunner().invoke(app, ["fetch", "https://a.com", "https://bad.com", "--json"])
     assert r.exit_code == 0, r.output
     rows = json.loads(r.stdout)
-    assert rows[0] == {"url": "https://a.com", "title": "", "source": "live", "tokens": 10, "note": "", "text": "x" * 40}
+    assert rows[0] == {"url": "https://a.com", "title": "", "source": "live", "tokens": 10, "note": "", "warning": "", "text": "x" * 40}
     assert rows[1] == {"url": "https://bad.com", "error": "unreachable", "code": "error"}
 
 
@@ -1024,3 +1024,46 @@ def test_fetch_reddit_uses_oauth_when_configured_and_allows_s_slug(monkeypatch):
     with pytest.raises(fetch.FetchError) as exc:
         fetch.fetch("https://www.reddit.com/r/Python/comments/dead1/t/", fresh=True)
     assert exc.value.code == "blocked"
+
+
+def _serve(monkeypatch, html):
+    monkeypatch.setattr(
+        fetch.httpx, "get", lambda url, **kw: httpx.Response(200, html=html, request=httpx.Request("GET", url))
+    )
+
+
+def test_short_page_warns_and_lists_its_pdfs(monkeypatch):
+    _serve(monkeypatch, """<html><head><meta name="citation_pdf_url" content="https://x.org/download/9"></head>
+        <body><article><h1>A paper</h1><p>Just the abstract of the paper, in a sentence or two.</p>
+        <a href="/files/paper.PDF#page=2">PDF</a><a href="/files/paper.PDF">again</a><a href="/about">About</a>
+        </article></body></html>""")
+    r = fetch.fetch("https://x.org/paper/?id=9", fresh=True)
+    assert r.source == "live" and "abstract" in r.text  # a warning, not a failure
+    assert "short page" in r.warning
+    assert "https://x.org/download/9, https://x.org/files/paper.PDF" in r.warning
+    assert r.warning.count("paper.PDF") == 1 and "about" not in r.warning
+    assert fetch.fetch("https://x.org/paper/?id=9").warning == r.warning  # the cache keeps it
+
+
+def test_long_page_has_no_warning(monkeypatch):
+    _serve(monkeypatch, "<html><body><article>" + "<p>A real sentence about housing. </p>" * 100
+          + '<a href="/a.pdf">PDF</a></article></body></html>')
+    assert fetch.fetch("https://x.org/long/?id=1", fresh=True).warning == ""
+
+
+def test_openreview_check_is_a_wall():
+    assert fetch._walled("OpenReview.net Verifying your browser Complete the check below to continue to OpenReview")
+
+
+def test_short_page_lists_five_pdfs_and_counts_the_rest(monkeypatch):
+    links = "".join(f'<a href="/{i}.pdf">{i}</a>' for i in range(7))
+    _serve(monkeypatch, f'<html><head><meta name="citation_pdf_url" content=""></head><body><article><p>Seven reports here.</p>{links}</article></body></html>')
+    w = fetch.fetch("https://x.org/reports/?all=1", fresh=True).warning
+    assert w.endswith("https://x.org/4.pdf (+2 more)") and "all=1" not in w  # an empty tag isn't the page itself
+
+
+def test_agent_tool_passes_the_warning_on(monkeypatch):
+    from ko.agents import _toolsets
+
+    monkeypatch.setattr(fetch, "fetch", lambda url, **kw: fetch.Fetched(text="stub", source="live", warning="short page: x"))
+    assert _toolsets.fetch_url("https://x.org") == "stub\n\n[short page: x]"

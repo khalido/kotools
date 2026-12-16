@@ -134,7 +134,8 @@ def fetch_url(url: str) -> str:
 
     def read() -> str:
         try:
-            return fetch_mod.fetch(url, save=False).text
+            r = fetch_mod.fetch(url, save=False)
+            return f"{r.text}\n\n[{r.warning}]" if r.warning else r.text
         except doc_mod.SpendLimit as e:
             return f"Not read: {e.facts} That spend needs KO's OK; say so in your answer."
 
@@ -179,7 +180,8 @@ def arxiv_search(
     categories: list[str] | None = None,
 ) -> list[ArxivResult]:
     """Search arxiv for academic papers by topic. Relevance-ranked by default (`recent=True`
-    sorts newest-first; `since_months` filters server-side; `categories` e.g. `['cs.LG']`)."""
+    sorts newest-first; `since_months` filters server-side; `categories` e.g. `['cs.LG']`).
+    Searches run one at a time, 3 s apart, and results are cached for 6 hours."""
     return _try(
         "arxiv_search",
         arxiv_mod.search,
@@ -207,7 +209,9 @@ def papers_search(
     oa_only: bool = False,
     with_abstract: bool = False,
 ) -> list[Work]:
-    """Cross-publisher paper search via OpenAlex (all journals, preprints, reviews).
+    """Cross-publisher paper search via OpenAlex: journals, conferences, preprints, books, reports, theses.
+    Matches title, abstract and keywords, not full text. Words are ANDed; OR, NOT, ( ) and "phrases" work.
+    Retracted papers and datasets are left out.
     Filter with `since` (4-digit year), `sort` ('relevance'|'cited'|'recent'), `oa_only=True`,
     or `with_abstract=True` to triage abstracts in one call."""
     return _try(
@@ -231,8 +235,7 @@ def papers_cites(
     oa_only: bool = False,
 ) -> list[Work]:
     """Papers citing a given paper (by DOI or arxiv id) — walk the citation graph forward.
-    Use `since` (year) + `sort='recent'` to avoid old mega-surveys. If an arxiv id 404s,
-    papers_search the title and pass the resulting W-id or journal DOI instead."""
+    Use `since` (year) + `sort='recent'` to avoid old mega-surveys."""
     return _try("papers_cites", papers_mod.cites, ref, n=n, since=since, sort=sort, oa_only=oa_only)
 
 
@@ -240,7 +243,7 @@ def papers_cites(
 def papers_refs(ref: str, n: int = 10) -> list[Work]:
     """A paper's own references (by DOI or arxiv id), most-cited first — walk the citation graph backward
     for foundational work. The other half of snowballing, paired with papers_cites. Drawn from the
-    paper's first 50 references, so a long bibliography isn't fully covered."""
+    paper's first 100 references, so a long bibliography isn't fully covered."""
     return _try("papers_refs", papers_mod.refs, ref, n=n)
 
 

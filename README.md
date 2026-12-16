@@ -12,7 +12,7 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 
 | Command | What it does | What I use it for |
 |---|---|---|
-| `ko papers` | cross-publisher search + citation graph ([OpenAlex](https://openalex.org), no key) | state of the art on X: find a seed paper, snowball `cites`/`refs` |
+| `ko papers` | cross-publisher search + citation graph ([OpenAlex](https://openalex.org); a free key gives ~1,000 searches a day, ~100 without) | state of the art on X: find a seed paper, snowball `cites`/`refs` |
 | `ko arxiv` | arxiv relevance search + paper → markdown | pull a paper to read or feed an agent |
 | `ko hf` | [HF Daily Papers](https://huggingface.co/papers): trending ML papers with linked code and models | what's new in ML today, with repos to try |
 | `ko hn` | Hacker News top, search, comment trees (no key) | practitioner signal and the discussion itself |
@@ -122,11 +122,12 @@ Model calls use two providers, because pydantic-ai can't reach decision models o
 | `GOOGLE_CLOUD_API_KEY` | `ko yt info`, `ko yt channel` | free | One Cloud API key for public Google data (YouTube Data API). |
 | `TMDB_READ_ACCESS_TOKEN` (or `TMDB_TOKEN`) | `ko tv`, `ko movie` | free | v4 read access token from [TMDB settings](https://www.themoviedb.org/settings/api). Your own services go first, marked ✓, with `[tmdb] my_providers = ["Netflix", "Stan"]` in config.toml. |
 | `TICKTICK_API_KEY` | `ko tt` | (TickTick sub) | TickTick → avatar → Settings → Account → API Token. Also works for TickTick's hosted MCP and CLI. |
+| `OPENALEX_API_KEY` | `ko papers` (optional) | free ($1 a day, ~1,000 searches) | Sign up at [openalex.org](https://openalex.org) and click the link in its email. Without a key: ~100 searches a day, shared by everyone on your network. |
 | `S2_API_KEY` | `ko papers` (optional) | free | [Semantic Scholar](https://www.semanticscholar.org/product/api): adds `tldr` and `similar`. |
 | `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` | `ko reddit`, `ko fetch` Reddit | free (100 req/min) | Script app **"kotools"** at [developers.reddit.com/apps](https://developers.reddit.com/apps), app-only read token. Not Devvit: Devvit tokens only work inside Reddit's platform. |
 | — (Google OAuth) | `ko gsheets`, `gdocs`, `drive`, `cal`, `gmail` | free | Browser consent once per account; token cached locally. See below. |
 | — (wacli) | `ko wa` | free | `brew install openclaw/tap/wacli`, then `wacli auth` once to link it as a WhatsApp device. Voice-note transcription uses the gateway key. |
-| — | `ko arxiv`, `ko hn`, `ko polymarket`, `ko hf`, `ko papers`, `ko doc` (text layer, or `-e vision`), `ko pkg`, `ko yt` transcripts | free | No auth. |
+| — | `ko arxiv`, `ko hn`, `ko polymarket`, `ko hf`, `ko doc` (text layer, or `-e vision`), `ko pkg`, `ko yt` transcripts | free | No auth. |
 
 ## Where ko keeps things
 

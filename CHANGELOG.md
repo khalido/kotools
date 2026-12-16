@@ -13,11 +13,19 @@ Cut a release with the repo's `/release` skill.
 
 ## [Unreleased]
 
+### Added
+- `ko papers` takes a free `OPENALEX_API_KEY` ($1 a day, about 1,000 searches; OpenAlex now allows about 100 without one). A spent budget or a bad key fails at once and says what to do.
+
 ### Changed
+- `ko papers search` matches titles, abstracts and keywords instead of full text, and includes conference papers, books, reports and theses: "attention is all you need" now finds the paper. `--type` takes the new types; `refs` covers the first 100 references (was 50).
+- `ko arxiv search` and `info` take turns across all ko processes, 3 seconds apart as arXiv asks, and cache results for 6 hours. `-n` goes up to 1,000. Parallel agents no longer get HTTP 429s. `ko arxiv fetch` reads authors from the abstract page, not the API.
+- `ko fetch` warns when a page is short (a landing page, or one that needs JavaScript) and lists the PDFs it links to (`warning` in `--json`); `ko papers get` skips such pages.
 - **Breaking:** `ko publish rm` deletes only sites ko published from this machine; `--force` deletes any other Worker on the account.
 - New `ko publish` sites on a custom domain no longer stay live on `*.workers.dev` too.
 
 ### Fixed
+- `ko hf top --date/--week/--month` returned today's list whatever the period.
+- `ko fetch` treats OpenReview's browser check as a wall, not as the page.
 - `ko publish`: the Cloudflare token and account id come from one source, never mixed. A corrupt `publish.json` is an error instead of an empty list.
 - `ko doctor` says when `rm` and `list --cf` can't work (no token, or no account id).
 

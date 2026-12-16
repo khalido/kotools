@@ -13,10 +13,10 @@ from ko import fetch, papers
         ("10.1002/jemt.20118", "doi:10.1002/jemt.20118"),
         ("doi:10.1002/jemt.20118", "doi:10.1002/jemt.20118"),
         ("https://doi.org/10.1002/jemt.20118", "doi:10.1002/jemt.20118"),
-        ("2401.12345", "doi:10.48550/arxiv.2401.12345"),
-        ("2401.12345v2", "doi:10.48550/arxiv.2401.12345"),
-        ("https://arxiv.org/abs/2401.12345", "doi:10.48550/arxiv.2401.12345"),
-        ("https://arxiv.org/pdf/2401.12345v1", "doi:10.48550/arxiv.2401.12345"),
+        ("2401.12345", "arxiv:2401.12345"),
+        ("2401.12345v2", "arxiv:2401.12345"),
+        ("https://arxiv.org/abs/2401.12345", "arxiv:2401.12345"),
+        ("https://arxiv.org/pdf/2401.12345v1", "arxiv:2401.12345"),
         ("W2036113194", "W2036113194"),
         ("https://openalex.org/W2036113194", "W2036113194"),
     ],
@@ -254,6 +254,8 @@ def test_papers_search_filters_sort_oa_and_abstracts(monkeypatch):
     assert works[0].as_json()["doi_url"] == "https://doi.org/10.1016/j.atmosenv.2025.001"
     f = seen["params"]["filter"]
     assert "type:article" in f
+    assert "search" not in seen["params"]  # full-text matching buries the paper asked for
+    assert seen["params"]["search.title_abstract_keywords"] == "lahore pm2.5"
     assert "from_publication_date:2022-01-01" in f
     assert "to_publication_date:2026-12-31" in f
     assert "is_oa:true" in f
@@ -330,3 +332,87 @@ def test_papers_bibtex_doi_and_openalex_fallback(monkeypatch):
     assert bib.startswith("@article{ali2025pm25")
     assert "author = {Sana Ali}" in bib
     assert "journal = {Atmospheric Environment}" in bib
+
+
+def _openalex(monkeypatch, status, body, key=None):
+    """Answer every OpenAlex call with (status, body); returns the calls made."""
+    import httpx2 as httpx
+
+    monkeypatch.setenv("OPENALEX_API_KEY", key) if key else monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append((url, kw))
+        return httpx.Response(status, json=body, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(papers.time, "sleep", lambda s: None)
+    return calls
+
+
+def test_openalex_key_goes_in_the_header_not_the_url(monkeypatch):
+    calls = _openalex(monkeypatch, 200, {"results": []}, key="sekret")
+    papers.search("x")
+    url, kw = calls[0]
+    assert kw["headers"] == {"Authorization": "Bearer sekret"}
+    assert "sekret" not in url + str(kw["params"])
+
+
+@pytest.mark.parametrize(
+    "status,body,key,says,code",
+    [
+        (429, {"reason": "daily_budget"}, None, "settings/api-key", "config"),
+        (429, {"reason": "daily_budget"}, "k", "midnight UTC", "upstream"),
+    ],
+)
+def test_openalex_refusals_fail_at_once(monkeypatch, status, body, key, says, code):
+    calls = _openalex(monkeypatch, status, body, key=key)
+    with pytest.raises(papers.PapersError, match=says) as e:
+        papers.search("x")
+    assert e.value.code == code
+    assert len(calls) == 1  # waiting a second can't help
+
+
+@pytest.mark.parametrize(
+    "status,body,says",
+    [(401, {"error": "Invalid or missing API key"}, "doesn't recognise"), (403, {"code": "key_not_activated"}, "isn't active yet")],
+)
+def test_a_bad_openalex_key_stops_an_agent_too(monkeypatch, status, body, says):
+    from ko.agents import _toolsets
+    from ko.config import MissingKeyError
+
+    _openalex(monkeypatch, status, body, key="k")
+    with pytest.raises(MissingKeyError, match=says):
+        _toolsets.papers_search("x")
+
+
+def test_openalex_per_second_limit_still_retries(monkeypatch):
+    import httpx2 as httpx
+
+    calls = _openalex(monkeypatch, 429, {"reason": "per_second"})
+    with pytest.raises(httpx.HTTPStatusError):
+        papers.search("x")
+    assert len(calls) == 3
+
+
+def test_search_covers_conference_papers_by_default(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(papers, "_get", lambda path, params=None: seen.update(params) or {"results": []})
+    papers.search("attention is all you need")
+    assert seen["filter"] == "is_traditional:true"  # "Attention Is All You Need" is a conference-paper
+    papers.search("x", kind="conference-paper")
+    assert seen["filter"] == "type:conference-paper"
+
+
+def test_bibtex_for_an_arxiv_id_uses_arxivs_own_doi(monkeypatch):
+    import httpx2
+
+    asked = []
+
+    def get(url, **kw):
+        asked.append(url)
+        return httpx2.Response(200, text="@misc{x}", request=httpx2.Request("GET", url))
+
+    monkeypatch.setattr(httpx2, "get", get)
+    assert papers.bibtex("2612.19084") == "@misc{x}"
+    assert asked == ["https://doi.org/10.48550/arXiv.2612.19084"]  # and no OpenAlex call

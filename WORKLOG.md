@@ -2,6 +2,13 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-16 — Paper tools: arXiv queue, OpenAlex key and search, short pages
+
+- **arXiv:** 72 of 170 runs that morning got a 429 with three agent sessions going; each process paced only itself. Now one lock file holds the time of the next allowed request, written before each request so a killed process can't lose it. One 80 s deadline covers the wait and the retries, because agents' shells are often killed at 120 s. Ten at once: all answered, in 49 s. The arxiv library has no timeout option, so ko sets one on its private `_session` (a test covers it). A query is always one request, up to 1,000 results (500 took 1.3 s, 1,000 took 11 s): later pages would run outside the queue and its deadline.
+- **OpenAlex:** keyless is now $0.10 a day per network (about 100 searches), $1 with a free key. A search costs the same for 1 result or 100.
+- **Search was wrong, not just limited:** `search=` matches full text and the type list left out conference papers, so "attention is all you need" gave 2.8M hits without the paper. `search.title_abstract_keywords` with `is_traditional:true` (what openalex.org does) puts it first of 15,638.
+- **Short pages warn, they don't fail:** a paper's landing page was 1,300 characters, but a real article can be as short. No automatic PDF download: the caller picks.
+
 ## 2026-12-13 — `ko drive`: find, one level, mv, parallel
 
 - **Why:** a persona test (a fresh agent with only `--help`, on KO's kd Drive) couldn't start from "show me my work folder": `ls` needed a URL, listed no folders, and `root` was undocumented. No way to move a file. Everything slow.

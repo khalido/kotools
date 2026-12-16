@@ -170,6 +170,7 @@ _WALL_PHRASES = (
     "press & hold", "press and hold", "attention required", "access denied", "captcha",
     "you have been blocked", "prevent this in the future",  # archive.today's reCAPTCHA page
     "security checkpoint",  # Vercel's bot check (exa.ai, 2026-12-10)
+    "verifying your browser",  # OpenReview, 2026-12-16
 )
 _WALL_MAX_CHARS = 1500
 
@@ -262,6 +263,11 @@ class Fetched:
     source: str  # "live" | "browser" | "exa" | "archive.is" | "wayback" | "pdf" | "arxiv" | …
     note: str = ""  # human context for stderr: saved path, wayback timestamp
     title: str = ""
+    warning: str = ""  # the text may not be the document that was asked for
+
+    @property
+    def detail(self) -> str:
+        return " · ".join(b for b in (self.note, self.warning) if b)
 
 
 class FetchError(config.KoError):
@@ -428,6 +434,40 @@ def _markdown_version(resp: httpx.Response, extracted: str | None) -> Fetched | 
     return Fetched(
         text=text, source="live", note=f"the page's markdown version: {url}", title=_html_title(resp.text)
     )
+
+
+# Under this a live page gets a warning, not an error: a paper's landing page was 1,300 characters
+# and a JavaScript app's shell 170, but a real article can be as short (2026-12-16).
+_SHORT_PAGE_CHARS = 1500
+_MAX_PDF_LINKS = 5
+
+
+def _pdf_links(html: str, page: httpx.URL) -> list[str]:
+    """PDFs a page points to: its `citation_pdf_url` tags (publishers), then its links."""
+    tree = trafilatura.load_html(html)
+    if tree is None:
+        return []
+    named = tree.xpath('//meta[@name="citation_pdf_url"]/@content')  # no need for a .pdf ending
+    urls = []
+    for href in [*named, *tree.xpath("//a/@href")]:
+        try:
+            url = page.join(href.strip())
+        except httpx.InvalidURL:
+            continue
+        if url.copy_with(fragment=None) == page.copy_with(fragment=None):  # an empty tag, or `#pdf`
+            continue
+        if url.scheme in ("http", "https") and (href in named or url.path.lower().endswith(".pdf")):
+            urls.append(str(url.copy_with(fragment=None)))
+    return list(dict.fromkeys(urls))
+
+
+def _warn_if_short(r: Fetched, resp: httpx.Response) -> Fetched:
+    if len(r.text) < _SHORT_PAGE_CHARS:
+        r.warning = "short page: it may be a landing page, or need JavaScript"
+        if pdfs := _pdf_links(resp.text, resp.url):
+            more = f" (+{len(pdfs) - _MAX_PDF_LINKS} more)" if len(pdfs) > _MAX_PDF_LINKS else ""
+            r.warning += f"; it links to {', '.join(pdfs[:_MAX_PDF_LINKS])}{more}"
+    return r
 
 
 def _wayback(url: str, date: str | None = None) -> Fetched:
@@ -1078,9 +1118,9 @@ def _fetch(
 
     text = _extract(resp.text, url)
     if md := _markdown_version(resp, text):
-        return md
+        return md  # published as text, so short means short
     if not text:  # 200 but empty → a paywall, or a page that renders client-side
         return _rescue(url, date, dead=False, why="the live page had no extractable content")
     if _walled(text):  # 200 with a captcha (Bloomberg: "let us know you're not a robot")
         return _rescue(url, date, dead=False, why="the live page is a bot check")
-    return Fetched(text=text, source="live", title=_html_title(resp.text))
+    return _warn_if_short(Fetched(text=text, source="live", title=_html_title(resp.text)), resp)

@@ -120,7 +120,7 @@ def _tool_rows() -> list[tuple[str, str, str, Status]]:
         ("hf", "HF papers (top/search/info/get) + open-weight models", "—", GREEN_NO_AUTH),
         ("yt", "YouTube transcripts; video + channel metadata", "GOOGLE_CLOUD_API_KEY (info/channel); -s: GEMINI_FREE_API_KEY (free) else the gateway", _key_status("GOOGLE_CLOUD_API_KEY")),
         ("brief", "morning brief (cal+gmail+hn+hf → LLM)", f"{default_key or '?'} + Google auth (optional-degrade)", llm_status),
-        ("papers", "cross-publisher paper search + citation graph", "S2_API_KEY (optional: tldr/similar)", _key_status("S2_API_KEY") if config.key_source("S2_API_KEY") else ("– optional", "yellow")),
+        ("papers", "cross-publisher paper search + citation graph", "OPENALEX_API_KEY (free); S2_API_KEY (optional: tldr/similar)", _key_status("OPENALEX_API_KEY") if config.key_source("OPENALEX_API_KEY") else ("– no key: ~100 searches a day, shared by your network", "yellow")),
         ("fetch", "URL → markdown (articles, PDFs, Wayback)", "—", GREEN_NO_AUTH),
         ("arxiv", "arxiv search + paper → markdown", "arxiv2md binary", _found(arxiv2md, ("✗ missing", "red"))),
         ("doc", "PDF/Office/image → text; OCR for pages with no text layer", "LibreOffice for Office files (not .docx); OCR: the gateway key, or -e vision/tesseract", _found(soffice)),

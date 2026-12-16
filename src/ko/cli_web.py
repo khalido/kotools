@@ -125,8 +125,8 @@ app.add_typer(
 )
 
 papers_app = _NetTyper(
-    help="Cross-publisher paper search + citation graph via OpenAlex (no auth; "
-    "S2_API_KEY adds tldr/similar). Takes DOIs, arxiv ids, or OpenAlex W-ids. "
+    help="Cross-publisher paper search + citation graph via OpenAlex (free "
+    "OPENALEX_API_KEY: ~1,000 searches a day, ~100 without; S2_API_KEY adds tldr/similar). Takes DOIs, arxiv ids, or OpenAlex W-ids. "
     "See also: `ko hf` (daily AI papers), `ko arxiv` (raw arXiv search/markdown).",
     no_args_is_help=True,
 )
@@ -207,16 +207,20 @@ def arxiv_search(
         "-s",
         help="restrict to the last N months (server-side submittedDate filter)",
     ),
-    n: int = typer.Option(20, "--n", "-n", min=1, help="max results to return"),
+    n: int = typer.Option(20, "--n", "-n", min=1, help="max results to return (up to 1000)"),
     long: bool = typer.Option(False, "--long", "-l", help="include abstract summary"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
     """Search arxiv, relevance-ranked (use --recent for newest-first, --cat to filter categories).
+    Runs one request at a time across all ko processes; results are cached for 6 hours.
     For cross-publisher journal search + citations, `ko papers search`."""
     q = " ".join(query or []).strip()
     if not q and not cat:
         _die("give a search query or --cat category", as_json=as_json, code="usage")
-    results = arxiv_mod.search(q, max_results=n, recent=recent, since_months=since, categories=cat)
+    try:
+        results = arxiv_mod.search(q, max_results=n, recent=recent, since_months=since, categories=cat)
+    except ValueError as e:
+        _die(str(e), as_json=as_json, code="usage")
     if not results:
         what = f" for '{q}'" if q else ""
         if cat:
@@ -760,17 +764,17 @@ def _echo_work_card(w: papers_mod.Work) -> None:
 
 @papers_app.command("search")
 def papers_search(
-    query: list[str] = typer.Argument(..., help="search query (title, abstract, full-text; words joined)"),
+    query: list[str] = typer.Argument(..., help='matches title, abstract and keywords; OR, NOT, ( ) and "phrases" work'),
     n: int = typer.Option(10, "--n", "-n", min=1, help="max results"),
     since: int | None = typer.Option(None, "--since", "-s", help="only papers published from this year on (e.g. 2022)"),
     until: int | None = typer.Option(None, "--until", help="only papers published up to this year (e.g. 2026)"),
     sort: str = typer.Option("relevance", "--sort", help="relevance (default), cited, or recent"),
     oa: bool = typer.Option(False, "--oa", help="open-access papers only"),
-    kind: str | None = typer.Option(None, "--type", "-t", help="work type: article, preprint, or review"),
+    kind: str | None = typer.Option(None, "--type", "-t", help="article, preprint, review, conference-paper, book-chapter, book, report or dissertation"),
     long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
-    """Search articles, preprints, and reviews across all publishers.
+    """Search papers, books, reports and theses across all publishers.
     TSV: year, cites, oa_status, title, doi/W-id, journal (`--long` adds authors + abstract)."""
     q = " ".join(query).strip()
     if not q:
@@ -825,6 +829,9 @@ def papers_get(
                 _die(str(e), code="usage")
             except Exception:  # noqa: S112 — dead/blocked → try the next candidate
                 continue
+            if r.warning:  # a landing page, not the paper
+                typer.echo(f"[skipped {url}: {r.warning}]", err=True)
+                continue
             note = f"oa copy: {url}" + (f"; {r.note}" if r.note else "")
             typer.echo(f"[{note}]", err=True)
             _write_doc(r.text, out)
@@ -844,9 +851,7 @@ def papers_cites(
     long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
-    """Papers citing this one — 'who built on it?' (`--since 2024 --sort recent` for fresh follow-ups).
-    Tip: a famous arXiv paper may be merged into its published record and lose its standalone
-    DOI — if an arxiv id 404s, use the journal DOI, or `ko papers search "<title>"` → W-id."""
+    """Papers citing this one — 'who built on it?' (`--since 2024 --sort recent` for fresh follow-ups)."""
     try:
         results = papers_mod.cites(
             ref, n=n, since=since, sort=sort, oa_only=oa, with_abstract=long or as_json
@@ -861,7 +866,7 @@ def papers_cites(
 @papers_app.command("refs")
 def papers_refs(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
-    n: int = typer.Option(10, "--n", "-n", min=1, help="max results (batch cap 50)"),
+    n: int = typer.Option(10, "--n", "-n", min=1, help="max results (of the first 100 references)"),
     oa: bool = typer.Option(False, "--oa", help="open-access papers only"),
     long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
@@ -1402,8 +1407,8 @@ def _fetch_banner(r: fetch_mod.Fetched) -> str:
     (saved path, wayback timestamp). ~4 chars/token — the heuristic used across ko — so a
     caller can decide read-vs-pipe-into-llm on every fetch, not just some."""
     bits = [r.source, f"~{_tokens(r):,} tokens"]
-    if r.note:
-        bits.append(r.note)
+    if r.detail:
+        bits.append(r.detail)
     return "[" + " · ".join(bits) + "]"
 
 
@@ -1440,7 +1445,7 @@ def fetch_cmd(
         None, "--out", "-o", help="write to this path; prints to stdout if omitted"
     ),
     as_json: bool = typer.Option(
-        False, "--json", help="array of {url, title, source, tokens, note, text}, or {url, error, code} per failed URL: "
+        False, "--json", help="array of {url, title, source, tokens, note, warning, text}, or {url, error, code} per failed URL: "
         "blocked, not_found, network, not_public, timeout, usage or error"
     ),
     fresh: bool = typer.Option(False, "--fresh", help="skip the local cache (default: reuse a fetch < 1 h old)"),
@@ -1482,7 +1487,7 @@ def fetch_cmd(
             rows.append({"url": u, "error": str(e), "code": getattr(e, "code", "error")})
             continue
         docs.append((u, r))
-        rows.append({"url": u, "title": r.title, "source": r.source, "tokens": _tokens(r), "note": r.note, "text": r.text})
+        rows.append({"url": u, "title": r.title, "source": r.source, "tokens": _tokens(r), "note": r.note, "warning": r.warning, "text": r.text})
         typer.echo(_fetch_banner(r), err=True)  # one token banner per document
     if not docs:  # nothing succeeded → runtime error
         if as_json:  # same array shape as a partial run, so a caller parses one thing

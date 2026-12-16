@@ -84,10 +84,16 @@ def test_top_week_month_and_mutual_exclusion(monkeypatch):
     monkeypatch.setattr(hf, "_get", lambda path, params=None: seen.append((path, params)) or _Resp())
     papers = hf.top(n=5, week="2026-W49")
     assert len(papers) == 1
-    assert seen[0] == ("/api/daily_papers", {"limit": 5, "sort": "trending", "week": "2026-W49"})
+    assert seen[0] == ("/api/daily_papers", {"limit": 5, "week": "2026-W49"})
 
     hf.top(n=3, month="2026-12")
-    assert seen[1] == ("/api/daily_papers", {"limit": 3, "sort": "trending", "month": "2026-12"})
+    assert seen[1] == ("/api/daily_papers", {"limit": 3, "month": "2026-12"})
+
+    hf.top(n=3, date="2026-12-01")
+    assert seen.pop() == ("/api/daily_papers", {"limit": 3, "date": "2026-12-01"})
+
+    hf.top(n=3)
+    assert seen[2] == ("/api/daily_papers", {"limit": 3, "sort": "trending"})
 
     with pytest.raises(ValueError, match="at most one"):
         hf.top(date="2026-12-01", week="2026-W49")

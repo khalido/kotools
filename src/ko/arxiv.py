@@ -5,23 +5,44 @@ Three jobs:
 - `info`: one paper's metadata, abstract, categories, comment, journal ref, and DOI.
 - `fetch`: fast in-process `arxiv2md` (arXiv HTML → ar5iv) with concurrent author cleanup,
   falling back to Hugging Face `.md` (covers HF-OCR'd papers) and then `arxiv.org/pdf` via `ko doc`.
+
+arXiv's API allows one request every 3 seconds, and one connection. Several agents running `ko`
+broke that and 72 of 170 calls got a 429 (2026-12-16), so `search` and `info` queue on a file
+lock shared by every ko process, and cache their results.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import hashlib
+import html
 import json
 import re
+import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from ko.config import KoError
+from ko.dirs import cache_dir, write_atomic
+
 DEFAULT_MAX_RESULTS = 20
+_MAX_RESULTS = 1000  # one request per query: 500 took 1.3 s and 1,000 took 11 s (2026-12-16)
 DEFAULT_RECENT_SINCE_MONTHS = 18  # date window applied only in --recent (newest-first) mode
 _MIN_HTML_CHARS = 2000  # below this, arxiv2md only returned a scaffold (no HTML render)
 _FETCH_TIMEOUT = 60.0
+_UA = {"User-Agent": "kotools/ko (+https://github.com/khalido/kotools)"}
+_CACHE_HOURS = 6  # arXiv's listings change once a day
+_API_GAP = 3.0  # seconds between requests (arXiv's terms of use)
+_API_BACKOFF = (10.0, 20.0)  # waits after a 429 or a 5xx; the whole queue waits too
+_MAX_WAIT = 20.0  # never longer, whatever the lock file says: the clock may have been changed
+_API_TIMEOUT = 30.0  # slowest success seen: 16 s
+_DEADLINE = 80.0  # no request starts after this: agents' shells are often killed at 120 s
+_QUEUE_FULL = "arXiv: too many ko searches are waiting; run fewer at once, or try again in a minute"
 
 _ID_RE = re.compile(
     r"(?:arxiv\.org/(?:abs|pdf|html)/|hf\.co/papers/|huggingface\.co/papers/|arxiv:|^)"
@@ -141,6 +162,8 @@ def search(
 
     if not query.strip() and not categories:
         raise ValueError("give a search query or at least one --cat category")
+    if not 1 <= max_results <= _MAX_RESULTS:
+        raise ValueError(f"arXiv search returns 1 to {_MAX_RESULTS} results, not {max_results}")
 
     if recent and since_months is None:
         since_months = DEFAULT_RECENT_SINCE_MONTHS
@@ -159,12 +182,12 @@ def search(
     )
 
     out: list[SearchResult] = []
-    for r in client_results(search_query):
+    for r in _query(search_query):
         if cutoff and r.published < cutoff:
             if recent:
                 break  # date-sorted → everything after is older too
             continue  # relevance-sorted → keep scanning for in-window matches
-        out.append(_from_result(r))
+        out.append(r)
         if len(out) >= max_results:
             break
     return out
@@ -176,45 +199,167 @@ def info(ref: str) -> SearchResult:
 
     pid = paper_id(ref)
     sq = arxiv.Search(id_list=[pid], max_results=1)
-    hit = next(iter(client_results(sq)), None)
+    hit = next(iter(_query(sq)), None)
     if hit is None:
         raise LookupError(f"no arXiv paper found for {pid!r}")
-    return _from_result(hit)
+    return hit
+
+
+class ArxivError(KoError):
+    """arXiv's API is refusing requests, or the queue for it is too long."""
+
+
+def _query(search_query) -> list[SearchResult]:
+    """An API query's results, from the cache when younger than `_CACHE_HOURS`. An empty or
+    cut-short answer isn't cached: arXiv sometimes sends one by mistake."""
+    args = {k: str(v) for k, v in vars(search_query).items()}
+    key = hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest()[:32]
+    path = cache_dir() / "arxiv" / f"{key}.json"
+    if hit := _cached(path):
+        return hit
+    deadline = time.monotonic() + _DEADLINE
+    with open(cache_dir() / "arxiv-api.lock", "a+") as lock:
+        _wait_for_lock(lock, deadline)
+        if hit := _cached(path):  # the process ahead asked the same thing
+            return hit
+        results = [_from_result(r) for r in _ask(search_query, lock, deadline)]
+        if results and not getattr(search_query, "cut_short", False):
+            write_atomic(path, json.dumps([{**asdict(r), "published": r.published.isoformat()} for r in results]))
+    return results
+
+
+def _cached(path: Path) -> list[SearchResult] | None:
+    try:
+        if time.time() - path.stat().st_mtime > _CACHE_HOURS * 3600:
+            return None
+        return [
+            SearchResult(**{**d, "published": datetime.fromisoformat(d["published"])})
+            for d in json.loads(path.read_text())
+        ]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None  # no entry, or an unreadable one: ask arXiv and overwrite it
+
+
+def _wait_for_lock(lock, deadline: float) -> None:
+    told = False
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                raise _gave_up(_next_slot(lock)[1]) from None
+        if not told and sys.stderr.isatty():  # for KO; an agent reads stderr as the error
+            print("[waiting for arXiv: ko sends one request at a time, every 3 s]", file=sys.stderr)
+            told = True
+        time.sleep(0.2)
+
+
+def _next_slot(lock) -> tuple[float, str]:
+    """Seconds until the next request may start, and what is wrong with arXiv ("" if nothing)."""
+    lock.seek(0)
+    start, _, why = lock.read().partition(" ")
+    try:
+        return min(max(float(start) - time.time(), 0.0), _MAX_WAIT), why
+    except ValueError:
+        return 0.0, ""  # a new, empty file
+
+
+def _gave_up(why: str) -> ArxivError:
+    """The queue is slow because arXiv is failing, or only because it's long."""
+    return ArxivError(f"arXiv's API {why}; wait a few minutes and try again" if why else _QUEUE_FULL, "upstream")
+
+
+def _ask(search_query, lock, deadline: float) -> list:
+    """The request, tried again after a 429, a 5xx or a dropped connection. The lock
+    file holds the time the next request may start, written before each one, so the gap and the
+    backoff survive a killed process; after it, why the last request failed."""
+    import arxiv
+    import requests
+
+    def next_in(seconds: float, why: str = "") -> None:
+        lock.seek(0)
+        lock.truncate()
+        lock.write(f"{time.time() + seconds} {why}")
+        lock.flush()
+
+    for pause in (*_API_BACKOFF, None):
+        wait, why = _next_slot(lock)
+        if time.monotonic() + wait > deadline:
+            raise _gave_up(why)
+        time.sleep(wait)
+        next_in(_API_GAP, why)
+        try:
+            results = list(client_results(search_query))
+            next_in(_API_GAP)
+            return results
+        except (arxiv.ArxivError, requests.RequestException) as e:
+            status = getattr(e, "status", None)
+            if status and status != 429 and status < 500:
+                next_in(_API_GAP)  # our query is wrong, not arXiv
+                raise ArxivError(f"arXiv's API answered HTTP {status}", "upstream") from None
+            why = "is limiting requests (HTTP 429)" if status == 429 else (
+                f"is failing (HTTP {status})" if status else f"isn't answering ({type(e).__name__})"
+            )
+            next_in(pause or _API_BACKOFF[-1], why)
+            if pause is None or time.monotonic() + pause > deadline:
+                raise _gave_up(why) from None
+    raise AssertionError("unreachable")
+
+
+class _SecondPage(Exception):
+    """The arxiv library asked for another page."""
 
 
 def client_results(search_query):
-    """Thin seam over `arxiv.Client(page_size=...).results` — sizes the HTTP page to what was
-    asked for (arXiv's library otherwise requests 100 XML records even for `-n 5` or 1 id)."""
+    """The results of one request, through the arxiv library. The page is as big as what was asked
+    for, and a second page is refused: the library wants one whenever arXiv's total is higher than
+    the entries it sent, and that request would escape the queue. No retries in the library
+    either (`_ask` backs off), and it has no timeout option: a hung request would hold up every
+    ko process."""
     import arxiv
 
-    wanted = len(search_query.id_list) if search_query.id_list else (search_query.max_results or 100)
-    page_size = max(1, min(wanted, 100))
-    return arxiv.Client(page_size=page_size).results(search_query)
+    wanted = len(search_query.id_list) if search_query.id_list else search_query.max_results
+    client = arxiv.Client(page_size=wanted, delay_seconds=0, num_retries=0)
+    send, sent = client._session.request, []
+
+    def once(*args, **kwargs):
+        if sent:
+            raise _SecondPage
+        sent.append(True)
+        return send(*args, **{**kwargs, "timeout": _API_TIMEOUT})
+
+    client._session.request = once
+    try:
+        yield from client.results(search_query)
+    except _SecondPage:
+        search_query.cut_short = True  # `_query` doesn't cache it
+        print("[arXiv sent fewer results than it counted; there may be more]", file=sys.stderr)
 
 
-def _api_authors(arxiv_id: str) -> list[str] | None:
-    """Clean author names from the arXiv API; None on any failure."""
-    import arxiv
+def _page_authors(arxiv_id: str) -> list[str] | None:
+    """Clean author names from the abstract page's `citation_author` tags ("Vaswani, Ashish"),
+    which don't count against the API's limit; None if the page can't be fetched."""
+    import httpx2 as httpx
 
     try:
-        paper = next(iter(client_results(arxiv.Search(id_list=[arxiv_id], max_results=1))), None)
-    except Exception:
+        resp = httpx.get(f"https://arxiv.org/abs/{arxiv_id}", headers=_UA, timeout=15, follow_redirects=True)
+        resp.raise_for_status()
+    except httpx.HTTPError:
         return None
-    return [a.name for a in paper.authors] if paper else None
+    tags = re.findall(r'<meta name="citation_author" content="([^"]*)"', resp.text)
+    names = [" ".join(reversed([p.strip() for p in html.unescape(t).split(",", 1)])).strip() for t in tags]
+    return [n for n in names if n] or None
 
 
 def _patch_authors(md: str, authors: list[str] | None) -> str:
+    """arxiv2md reads authors off the rendered page, where affiliations and labels sit between
+    the names ("Ashish Vaswani", "Affiliation:", "Google Brain", ...). The abstract page has the
+    clean list; if it can't be reached, arxiv2md's line stays."""
     if not authors:
         return md
     line = "authors: " + json.dumps(authors, ensure_ascii=False)
     return re.sub(r"(?m)^authors: .*$", lambda _: line, md, count=1)
-
-
-def _fix_authors(md: str, arxiv_id: str) -> str:
-    """arxiv2md reads authors off the rendered page, where affiliations and labels sit between
-    the names ("Ashish Vaswani", "Affiliation:", "Google Brain", ...). The arxiv API has the
-    clean list; if it can't be reached, arxiv2md's line stays."""
-    return _patch_authors(md, _api_authors(arxiv_id))
 
 
 def _ingest_html(
@@ -277,7 +422,7 @@ def _fetch_pdf_fallback(pid: str, *, timeout: float = 30.0) -> str:
 
     resp = httpx.get(
         f"https://arxiv.org/pdf/{pid}",
-        headers={"User-Agent": "kotools/ko (+https://github.com/khalido/kotools)"},
+        headers=_UA,
         timeout=timeout,
         follow_redirects=True,
     )
@@ -301,7 +446,7 @@ def fetch(
     timeout: float = _FETCH_TIMEOUT,
 ) -> str:
     """Fetch a paper as clean markdown:
-    1. In-process `arxiv2md` (arxiv.org/html → ar5iv), with `_api_authors` in parallel.
+    1. In-process `arxiv2md` (arxiv.org/html → ar5iv), with `_page_authors` in parallel.
     2. If no HTML render exists (and no `--sections`/`--tree` filter): try `hf.co/papers/{id}.md`.
     3. If still missing and `fallback_pdf=True`: download `arxiv.org/pdf/{id}` via `ko doc`.
     """
@@ -309,7 +454,7 @@ def fetch(
     pid = paper_id(ref)
     sec_list = [s.strip() for s in (sections or []) if s.strip()]
 
-    # Run HTML ingest and arXiv API author lookup concurrently in worker threads (also keeps
+    # Run HTML ingest and the author lookup concurrently in worker threads (also keeps
     # `asyncio.run` safe when invoked from inside an async caller like `ko ai`).
     html_err: Exception | None = None
     md = ""
@@ -318,7 +463,7 @@ def fetch(
         html_fut = pool.submit(
             _ingest_html, pid, sections=sec_list, include_tree=include_tree, timeout=timeout
         )
-        auth_fut = pool.submit(_api_authors, pid)
+        auth_fut = pool.submit(_page_authors, pid)
         try:
             md = html_fut.result()
         except Exception as e:

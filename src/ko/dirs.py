@@ -46,6 +46,6 @@ def write_atomic(path: Path, text: str) -> None:
     """Write a file whole or not at all (tmp file, then rename), creating its folder, so a crash
     mid-write never leaves a half file that the next read takes for corrupt or empty."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # two processes may write one file
     tmp.write_text(text)
     os.replace(tmp, path)

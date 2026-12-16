@@ -6,7 +6,7 @@ Motivation came from the UTS TMOS lab project. `ko arxiv` covers arXiv, but real
 
 ## Verdict
 
-**OpenAlex is the backbone**: search, DOI lookup, OA-URL resolution and the citation graph, with no key, ~10k req/day, and a polite pool via `?mailto=`. **Semantic Scholar is enrichment only** (`tldr`, `similar`) and needs a free `S2_API_KEY`. Without a key it 429s after ~2 calls (verified), so it's opt-in and degrades quietly to an empty tldr. **Skip Unpaywall**: OpenAlex's `open_access.oa_url` is Unpaywall's data, with Unpaywall as the upstream. **Skip Crossref, CORE and Europe PMC** (subsumed, or too narrow). No new deps (httpx was already present).
+**OpenAlex is the backbone**: search, DOI lookup, OA-URL resolution and the citation graph, with a free `OPENALEX_API_KEY` ($1 a day, ~1,000 searches; $0.10 a day without one, shared per network). **Semantic Scholar is enrichment only** (`tldr`, `similar`) and needs a free `S2_API_KEY`. Without a key it 429s after ~2 calls (verified), so it's opt-in and degrades quietly to an empty tldr. **Skip Unpaywall**: OpenAlex's `open_access.oa_url` is Unpaywall's data, with Unpaywall as the upstream. **Skip Crossref, CORE and Europe PMC** (subsumed, or too narrow). No new deps (httpx was already present).
 
 ## Commands
 
@@ -30,14 +30,15 @@ Shipped in `fetch.py`. `ko fetch https://doi.org/...` used to land trafilatura o
 
 ## Key endpoints/fields (verified)
 
-OpenAlex (`api.openalex.org`, add `&mailto=`):
+OpenAlex (`api.openalex.org`, key as a Bearer header):
 - `GET /works/doi:{doi}` — `doi, title, publication_year, cited_by_count,
   open_access.{is_oa,oa_status,oa_url}, primary_location.source.display_name,
   ids.openalex, referenced_works, abstract_inverted_index`
+- Since 2026-12-16 search uses `search.title_abstract_keywords` and `is_traditional:true`: plain `search` matches full text, and the old type list hid conference papers ("Attention Is All You Need" among them). The first design was:
 - `GET /works?search={q}&filter=type:article|preprint&sort=relevance_score:desc&per_page={n}&select=…` (preprints included — arXiv/bioRxiv would vanish under bare `type:article`)
 - `GET /works?filter=cites:{openalex_id}&sort=cited_by_count:desc` (verified: 743 citers resolved)
-- Batch: `GET /works?filter=openalex:W1|W2|…` (≤50 per call)
-- Rate: headers show 1000/window ≈ 10k/day free.
+- Batch: `GET /works?filter=openalex:W1|W2|…` (≤100 per call)
+- Cost (2026-12-16): a search $0.001, a filtered list $0.0001, one work by id free. Budget resets at midnight UTC.
 
 Semantic Scholar (`api.semanticscholar.org`, header `x-api-key`):
 - `GET /graph/v1/paper/DOI:{doi}?fields=tldr` → `tldr.text` (also accepts `arXiv:{id}`, `CorpusId:{n}`)

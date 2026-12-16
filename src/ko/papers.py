@@ -2,10 +2,14 @@
 
 What `ko arxiv`/`ko hf` can't do: DOI-only papers (Wiley/MDPI/ACS/IOP), open-access
 URL resolution, and citation-graph queries ("who cites X?"). OpenAlex covers all of
-that keyless (~10k req/day; `mailto` joins the polite pool), and its
+that, and its
 `open_access.oa_url` IS Unpaywall's data — no separate Unpaywall client. Semantic
 Scholar is enrichment only (`tldr`, `similar`): without a free S2_API_KEY it 429s
 after ~2 calls (verified 2026-07-03), so it's opt-in and degrades gracefully.
+
+OpenAlex bills a daily budget (2026-12-16): $1 with a free OPENALEX_API_KEY, $0.10 without one,
+shared by everyone on the network. A search costs $0.001, a filtered list (`cites`, `refs`)
+$0.0001, one work by id nothing. https://help.openalex.org/access/example-costs/
 
 - `search` — relevance-ranked article search
 - `get` — one work: metadata, reconstructed abstract, S2 tldr, OA url
@@ -29,7 +33,7 @@ from ko import config
 
 OPENALEX = "https://api.openalex.org"
 S2 = "https://api.semanticscholar.org"
-MAILTO = "ko@khalido.dev"  # OpenAlex polite pool — better rate limits, no key
+KEY_HELP = "get a free key at https://openalex.org/settings/api-key and set OPENALEX_API_KEY"
 DEFAULT_N = 10
 DEFAULT_SIMILAR_N = 5
 
@@ -42,7 +46,9 @@ CITES_SORTS: dict[str, str] = {
     "cited": "cited_by_count:desc",
     "recent": "publication_date:desc",
 }
-WORK_TYPES: tuple[str, ...] = ("article", "preprint", "review")
+WORK_TYPES: tuple[str, ...] = (
+    "article", "preprint", "review", "conference-paper", "book-chapter", "book", "report", "dissertation",
+)
 
 _W_RE = re.compile(r"(?:^|openalex\.org/)(W\d+)$", re.IGNORECASE)
 # [^\s?#]+ stops before a query string/fragment so a trailing ?utm=… doesn't 404 the lookup.
@@ -100,30 +106,56 @@ def _resolve_id(ref: str) -> str:
     if m := _DOI_RE.search(ref):
         return f"doi:{m.group(1)}"
     if m := _ARXIV_RE.search(ref):
-        return f"doi:10.48550/arxiv.{m.group(1)}"  # arXiv's DataCite DOIs
+        return f"arxiv:{m.group(1)}"
     raise ValueError(f"no DOI, arxiv id, or OpenAlex id found in {ref!r}")
+
+
+class PapersError(config.KoError):
+    """OpenAlex's daily budget is spent."""
+
+
+def _refusal(resp, key: str | None) -> RuntimeError | None:
+    """The error for a response that no retry fixes, or None. A bad key is a MissingKeyError, so
+    `ko ai` stops and says so instead of trying another source."""
+    if resp.status_code == 401 and key:
+        return config.MissingKeyError(f"OpenAlex doesn't recognise OPENALEX_API_KEY: {KEY_HELP}")
+    if resp.status_code not in (403, 429):
+        return None
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    if body.get("reason") == "daily_budget":
+        if key:
+            return PapersError("OpenAlex: today's budget for your key is spent; it resets at midnight UTC", "upstream")
+        return PapersError(
+            "OpenAlex: today's budget without a key ($0.10, shared by everyone on your network) is spent; "
+            f"it resets at midnight UTC. For $1 a day, {KEY_HELP}",
+            "config",
+        )
+    if resp.status_code == 403 and body.get("code") == "key_not_activated":
+        return config.MissingKeyError("OPENALEX_API_KEY isn't active yet: click the link in OpenAlex's email")
+    return None
 
 
 def _get(path: str, params: dict | None = None) -> dict:
     import httpx2 as httpx
 
-    params = {"mailto": MAILTO, **(params or {})}
-    # OpenAlex 503s intermittently under load — retry transient errors with a short backoff
+    key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}  # a header, so errors that show the URL don't show it
+    # 429 here is the per-second limit (a spent budget raises); 5xx comes and goes under load
     for attempt in range(3):
-        resp = httpx.get(f"{OPENALEX}{path}", params=params, timeout=30, follow_redirects=True)
+        resp = httpx.get(f"{OPENALEX}{path}", params=params, headers=headers, timeout=30, follow_redirects=True)
+        if refusal := _refusal(resp, key):
+            raise refusal
         if resp.status_code in (429, 500, 502, 503) and attempt < 2:
             time.sleep(1.0 * (attempt + 1))
             continue
         break
     if resp.status_code == 404:
-        # preprints merged into a published record lack the DataCite DOI —
-        # bites hard on famous arxiv papers (e.g. 1706.03762)
-        hint = (
-            ' — preprint likely merged into the published record; try `ko papers search "<title>"` and use the W-id'
-            if "10.48550/arxiv" in path.lower()
-            else ""
-        )
-        raise LookupError(f"OpenAlex has no record for {path.rsplit('/', 1)[-1]}{hint}")
+        raise LookupError(f"OpenAlex has no record for {path.removeprefix('/works/')}; try `ko papers search \"<title>\"`")
     resp.raise_for_status()
     return resp.json()
 
@@ -194,17 +226,21 @@ def search(
     kind: str | None = None,
     with_abstract: bool = False,
 ) -> list[Work]:
-    """Search across all publishers (articles, preprints, and reviews by default).
+    """Search titles, abstracts and keywords across all publishers. Words are ANDed; `OR`, `NOT`,
+    parentheses and "phrases" work. Leaves out datasets, errata and the like, and retracted papers.
+
+    Not the plain `search` parameter: it matches full text too, so it found 2.8M works for
+    "attention is all you need" and not the paper (2026-12-16).
 
     Filter by `since`/`until` year, `oa_only=True` (open-access copies only), `kind`
-    (`article` | `preprint` | `review`), and `sort` (`relevance` | `cited` | `recent`).
+    (one of `WORK_TYPES`), and `sort` (`relevance` | `cited` | `recent`).
     """
     if sort not in SEARCH_SORTS:
         raise ValueError(f"invalid --sort {sort!r}; choose one of: {', '.join(SEARCH_SORTS)}")
     if kind is not None and kind not in WORK_TYPES:
         raise ValueError(f"invalid --type {kind!r}; choose one of: {', '.join(WORK_TYPES)}")
     filters = [
-        f"type:{kind}" if kind else "type:article|preprint|review",
+        f"type:{kind}" if kind else "is_traditional:true",
         *_year_filters(since, until),
     ]
     if oa_only:
@@ -212,7 +248,7 @@ def search(
     data = _get(
         "/works",
         {
-            "search": query,
+            "search.title_abstract_keywords": query,
             "filter": ",".join(filters),
             "sort": SEARCH_SORTS[sort],
             "per_page": n,
@@ -275,14 +311,14 @@ def refs(
     oa_only: bool = False,
     with_abstract: bool = False,
 ) -> list[Work]:
-    """This paper's references, batch-resolved, most-cited first (batch cap: 50).
+    """This paper's references, batch-resolved, most-cited first (batch cap: 100).
 
-    Resolve up to 50 refs *then* take the top n — OpenAlex's referenced_works
+    Resolve up to 100 refs *then* take the top n — OpenAlex's referenced_works
     order is arbitrary, so slicing first would return an arbitrary n, not the
     most-cited n.
     """
     parent = _work(_get(f"/works/{_resolve_id(ref)}"))
-    ids = parent.referenced_works[:50]
+    ids = parent.referenced_works[:100]
     if not ids:
         return []
     filters = ["openalex:" + "|".join(ids)]
@@ -328,6 +364,8 @@ def bibtex(ref: str) -> str:
 
     rid = _resolve_id(ref)
     doi = rid.removeprefix("doi:") if rid.startswith("doi:") else ""
+    if rid.startswith("arxiv:"):  # arXiv's own DOI: OpenAlex lists none for many new preprints
+        doi = f"10.48550/arXiv.{rid.removeprefix('arxiv:')}"
     work: Work | None = None
     if not doi:
         work = _work(_get(f"/works/{rid}"))

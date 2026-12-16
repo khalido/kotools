@@ -791,6 +791,8 @@ def add_sources(
                     from ko import fetch as fetch_mod
 
                     fetched = fetch_mod.fetch(target, save=False)
+                    if fetched.warning:
+                        print(f"[{target}: {fetched.warning}]", file=sys.stderr)
                     src_title = title or fetched.title or target
                     src = add_text_source(
                         nb_id,
