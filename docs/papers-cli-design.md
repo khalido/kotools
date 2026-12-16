@@ -2,7 +2,7 @@
 
 Cross-publisher literature scouting, implemented as designed in `src/ko/papers.py`. One deviation found in live testing: OpenAlex has occasional bad-merge records (e.g. `doi:10.1002/jemt.20118` returns the right abstract under a wrong title/author). That is upstream data and not fixable here. If a record looks off, `search` for the title and use the W-id.
 
-Motivation came from the UTS TMOS lab project. `ko arxiv` covers arXiv, but real gaps showed up: no fetch path for DOI-only papers (Wiley/MDPI/ACS/IOP), `ko fetch` 403s on publisher sites, and no citation-graph queries ("who cites the eXfoliator paper?"). The APIs below were **verified live** during design (2026-07-03).
+Motivation came from a materials-science project. `ko arxiv` covers arXiv, but real gaps showed up: no fetch path for DOI-only papers (Wiley/MDPI/ACS/IOP), `ko fetch` 403s on publisher sites, and no citation-graph queries ("who cites this paper?"). The APIs below were **verified live** during design (2026-07-03).
 
 ## Verdict
 

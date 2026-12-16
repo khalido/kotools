@@ -171,6 +171,7 @@ _WALL_PHRASES = (
     "you have been blocked", "prevent this in the future",  # archive.today's reCAPTCHA page
     "security checkpoint",  # Vercel's bot check (exa.ai, 2026-12-10)
     "verifying your browser",  # OpenReview, 2026-12-16
+    "there was a problem providing the content you requested",  # ScienceDirect, 2026-12-16
 )
 _WALL_MAX_CHARS = 1500
 
@@ -268,6 +269,9 @@ class Fetched:
     @property
     def detail(self) -> str:
         return " · ".join(b for b in (self.note, self.warning) if b)
+
+
+RETRACTED = "RETRACTED: the journal has withdrawn this paper"
 
 
 class FetchError(config.KoError):
@@ -938,6 +942,7 @@ def _fetch(
     archive_is: bool = False,
     date: str | None = None,
     save: bool = True,
+    look_up_doi: bool = True,
 ) -> Fetched:
     # YouTube URLs → transcript. Must be early and deterministic: no fallback to trafilatura
     # (the description page is worse than an honest error when captions are disabled).
@@ -979,24 +984,31 @@ def _fetch(
         return _wayback(url, date)
     if gh_res := _fetch_github(url):
         return gh_res
-    if not _live_only and (doi_m := _DOI_RE.search(url)):
+    if look_up_doi and not _live_only and (doi_m := _DOI_RE.search(url)):
         # try the OA copy (OpenAlex = Unpaywall's data) before the publisher's landing page
         doi = doi_m.group(1)
         from . import papers as papers_mod
 
+        r = None
         try:
-            oa = papers_mod.oa_url(doi)
+            paper = papers_mod.record(doi)
+            oa, retracted = paper.oa_url, paper.is_retracted
         except Exception:
-            oa = ""
+            oa, retracted = "", False
         if oa and oa != url:
             try:
                 r = fetch(oa, save=save)
                 r.note = f"doi:{doi} → {oa}" + (f"; {r.note}" if r.note else "")
-                return r
             except doc_mod.SpendLimit:
                 raise  # the paper is there; a publisher's landing page isn't the answer
             except Exception:
                 pass  # OA copy bot-blocked or dead → fall through to the landing page
+        if retracted:
+            r = r or _fetch(url, date=date, save=save, look_up_doi=False)
+            if RETRACTED not in r.warning:  # an OA link can be a DOI too, already marked
+                r.warning = f"{RETRACTED} · {r.warning}" if r.warning else RETRACTED
+        if r:
+            return r
 
     reddit_oauth_err: str | None = None
     if not _live_only:

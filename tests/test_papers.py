@@ -387,21 +387,19 @@ def test_a_bad_openalex_key_stops_an_agent_too(monkeypatch, status, body, says):
 
 
 def test_openalex_per_second_limit_still_retries(monkeypatch):
-    import httpx2 as httpx
-
     calls = _openalex(monkeypatch, 429, {"reason": "per_second"})
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(papers.PapersError, match="fewer searches at once"):
         papers.search("x")
-    assert len(calls) == 3
+    assert len(calls) == 10
 
 
 def test_search_covers_conference_papers_by_default(monkeypatch):
     seen = {}
     monkeypatch.setattr(papers, "_get", lambda path, params=None: seen.update(params) or {"results": []})
     papers.search("attention is all you need")
-    assert seen["filter"] == "is_traditional:true"  # "Attention Is All You Need" is a conference-paper
+    assert seen["filter"] == "is_traditional:true,is_retracted:false"  # "Attention Is All You Need" is a conference-paper
     papers.search("x", kind="conference-paper")
-    assert seen["filter"] == "type:conference-paper"
+    assert seen["filter"] == "type:conference-paper,is_retracted:false"
 
 
 def test_bibtex_for_an_arxiv_id_uses_arxivs_own_doi(monkeypatch):
@@ -416,3 +414,51 @@ def test_bibtex_for_an_arxiv_id_uses_arxivs_own_doi(monkeypatch):
     monkeypatch.setattr(httpx2, "get", get)
     assert papers.bibtex("2612.19084") == "@misc{x}"
     assert asked == ["https://doi.org/10.48550/arXiv.2612.19084"]  # and no OpenAlex call
+
+
+def test_semantic_search_sends_only_what_openalex_accepts(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(papers, "_get", lambda path, params=None: seen.update(params) or {"results": []})
+    papers.search("do planning rules raise prices", semantic=True, since=2020, oa_only=True, n=50)
+    assert seen["search.semantic"] == "do planning rules raise prices"
+    assert "sort" not in seen and "search.title_abstract_keywords" not in seen
+    types = "type:" + "|".join(papers.WORK_TYPES)
+    assert seen["filter"] == f"{types},is_retracted:false,publication_year:2020-,is_oa:true"
+
+
+@pytest.mark.parametrize("kw,says", [({"n": 51}, "at most 50"), ({"sort": "cited"}, "closest match first"), ({"since": 20}, "4-digit")])
+def test_semantic_search_refuses_what_it_cannot_do(kw, says):
+    with pytest.raises(ValueError, match=says):
+        papers.search("x", semantic=True, **kw)
+
+
+def test_openalex_says_why_it_rejected_a_query(monkeypatch):
+    calls = _openalex(monkeypatch, 400, {"error": "Invalid query", "message": "Your search is too long"})
+    with pytest.raises(papers.PapersError, match="too long") as e:
+        papers.search("x")
+    assert e.value.code == "usage" and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "title,retracted,shown",
+    [
+        ("Hydroxychloroquine and azithromycin", True, "RETRACTED: Hydroxychloroquine and azithromycin"),
+        ("RETRACTED ARTICLE: Pluripotency", True, "RETRACTED ARTICLE: Pluripotency"),
+        ("Fine", False, "Fine"),
+        ("Unknown", None, "Unknown"),
+    ],
+)
+def test_a_retracted_paper_says_so(monkeypatch, title, retracted, shown):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    runner = CliRunner()
+    row = {"id": "https://openalex.org/W1", "title": title, "is_retracted": retracted}
+    monkeypatch.setattr(papers, "_get", lambda path, params=None: {"results": [row]} if path == "/works" else row)
+    monkeypatch.setattr(papers, "_s2_tldr", lambda doi: "")
+    assert shown in runner.invoke(app, ["papers", "cites", "W1"]).stdout.split("\t")
+    assert runner.invoke(app, ["papers", "get", "W1"]).stdout.startswith(shown)
+    assert json.loads(runner.invoke(app, ["papers", "cites", "W1", "--json"]).stdout)[0]["is_retracted"] is retracted

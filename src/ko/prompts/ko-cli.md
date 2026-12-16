@@ -30,7 +30,7 @@ prints the path it wrote. Default style is a plain note with a page footer; `--s
 adds a letterhead, Contents and numbered sections. The inverse of `ko doc`.
 `docs/pdf-sample.md` in the ko repo shows every element it renders.
 
-**Research** — `ko papers search|get|cites|refs|bib|similar` (cross-publisher via OpenAlex; `--since`, `--sort`, `--oa`, `--type`, `--long`; takes DOIs, arxiv ids, or W-ids), `ko arxiv search|info|fetch` (`--cat`, `--since`, `--sections`, `--tree`; bare `ko arxiv <id>`), `ko hf top|search|info|get|models` (HF Daily Papers + open-weight models), `ko pkg <name|owner/repo>...` (npm/PyPI/GitHub versions, advisories, peer deps, release notes, lockfile check).
+**Research** — `ko papers search|get|cites|refs|bib|similar` (cross-publisher via OpenAlex; `--since`, `--sort`, `--oa`, `--type`, `--semantic` (by meaning), `--long`; takes DOIs, arxiv ids, or W-ids), `ko arxiv search|info|fetch` (`--cat`, `--since`, `--sections`, `--tree`; bare `ko arxiv <id>`), `ko hf top|search|info|get|models` (HF Daily Papers + open-weight models), `ko pkg <name|owner/repo>...` (npm/PyPI/GitHub versions, advisories, peer deps, release notes, lockfile check).
 
 **News + social** — `ko hn top|search|item` (Hacker News; `--days`, `--show`, `--ask`, `--comments`, `--depth`), `ko x search|list|user` (X — **costs
 real money per read**, mind `--n`).

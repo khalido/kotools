@@ -15,6 +15,8 @@ on top of these; you have the primitives directly.
 - **`ko papers search "<topic>"`** — cross-publisher search (OpenAlex: journals, preprints, reviews). Your seed-finder
   and the backbone. Supports `--since YEAR`, `--until YEAR`, `--sort relevance|cited|recent`, `--oa`, `--type article|preprint|review|conference-paper|book-chapter|book|report|dissertation`,
   and `--long` (cards with authors + abstract excerpts). Default TSV: `year cites oa_status title doi journal`.
+  Keywords are ANDed, so keep them few; for a plain question or a pasted abstract use `--semantic` (by meaning; up to 1,500 characters, max 50 results).
+  Search leaves retracted papers out; `get`, `cites`, `refs` and `ko fetch <doi>` mark them RETRACTED.
 - **`ko papers cites <id>` / `refs <id>`** — the **snowball engine**. `cites` = who built on it (forward; use `--since 2024 --sort recent`
   to avoid old mega-surveys), `refs` = what it builds on (backward). Takes a DOI, arxiv id, or OpenAlex W-id.
 - **`ko papers get <id>` / `bib <id>`** — `get` pulls full text via open-access copy if any, else a metadata card

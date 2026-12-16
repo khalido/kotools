@@ -726,7 +726,7 @@ def _echo_works(works: list[papers_mod.Work], as_json: bool, long: bool = False)
             meta = " · ".join(
                 b for b in (str(w.year or "—"), f"{w.cited_by_count} cites", w.oa_status or "—", w.journal) if b
             )
-            typer.echo(f"{w.title}")
+            typer.echo(f"{w.marked_title}")
             typer.echo(f"  {meta}  [{ref}]")
             if authors:
                 typer.echo(f"  {authors}")
@@ -738,13 +738,13 @@ def _echo_works(works: list[papers_mod.Work], as_json: bool, long: bool = False)
     for w in works:
         typer.echo(
             f"{w.year}\t{w.cited_by_count}\t{w.oa_status or '—'}\t"
-            f"{w.title}\t{w.doi or w.openalex_id or '—'}\t{w.journal or '—'}"
+            f"{w.marked_title}\t{w.doi or w.openalex_id or '—'}\t{w.journal or '—'}"
         )
 
 
 def _echo_work_card(w: papers_mod.Work) -> None:
     authors = ", ".join(w.authors[:6]) + (" et al." if len(w.authors) > 6 else "")
-    typer.echo(f"{w.title}  ({w.year})")
+    typer.echo(f"{w.marked_title}  ({w.year})")
     if authors:
         typer.echo(authors)
     bits = [b for b in (w.journal, f"cited by {w.cited_by_count}", w.oa_status) if b]
@@ -771,10 +771,11 @@ def papers_search(
     sort: str = typer.Option("relevance", "--sort", help="relevance (default), cited, or recent"),
     oa: bool = typer.Option(False, "--oa", help="open-access papers only"),
     kind: str | None = typer.Option(None, "--type", "-t", help="article, preprint, review, conference-paper, book-chapter, book, report or dissertation"),
+    semantic: bool = typer.Option(False, "--semantic", help="match by meaning: a plain question or a pasted abstract, up to 1,500 characters (max 50 results)"),
     long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
-    """Search papers, books, reports and theses across all publishers.
+    """Search papers, books, reports and theses across all publishers; retracted ones are left out.
     TSV: year, cites, oa_status, title, doi/W-id, journal (`--long` adds authors + abstract)."""
     q = " ".join(query).strip()
     if not q:
@@ -789,6 +790,7 @@ def papers_search(
             oa_only=oa,
             kind=kind,
             with_abstract=long or as_json,
+            semantic=semantic,
         )
     except ValueError as e:
         _die(str(e), as_json=as_json, code="usage")
@@ -819,6 +821,8 @@ def papers_get(
     if as_json:
         _emit_json(w)
         return
+    if w.is_retracted and not info:
+        typer.echo(f"[{fetch_mod.RETRACTED}]", err=True)
     if not info:
         # try each OA candidate in turn — direct PDFs first, landing page last;
         # a direct PDF often works where the landing page bot-blocks (MDPI etc.)
@@ -829,7 +833,7 @@ def papers_get(
                 _die(str(e), code="usage")
             except Exception:  # noqa: S112 — dead/blocked → try the next candidate
                 continue
-            if r.warning:  # a landing page, not the paper
+            if r.warning and r.warning != fetch_mod.RETRACTED:  # a landing page, not the paper
                 typer.echo(f"[skipped {url}: {r.warning}]", err=True)
                 continue
             note = f"oa copy: {url}" + (f"; {r.note}" if r.note else "")
@@ -851,7 +855,8 @@ def papers_cites(
     long: bool = typer.Option(False, "--long", "-l", help="cards with authors and abstract excerpt"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of TSV"),
 ) -> None:
-    """Papers citing this one — 'who built on it?' (`--since 2024 --sort recent` for fresh follow-ups)."""
+    """Papers citing this one — 'who built on it?' (`--since 2024 --sort recent` for fresh follow-ups).
+    A retracted paper's title starts with RETRACTED (`is_retracted` in `--json`)."""
     try:
         results = papers_mod.cites(
             ref, n=n, since=since, sort=sort, oa_only=oa, with_abstract=long or as_json

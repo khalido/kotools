@@ -25,6 +25,7 @@ or an OpenAlex W-id, interchangeably.
 from __future__ import annotations
 
 import os
+import random
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -36,6 +37,7 @@ S2 = "https://api.semanticscholar.org"
 KEY_HELP = "get a free key at https://openalex.org/settings/api-key and set OPENALEX_API_KEY"
 DEFAULT_N = 10
 DEFAULT_SIMILAR_N = 5
+SEMANTIC_MAX_N = 50  # OpenAlex's limit; it has no second page either
 
 SEARCH_SORTS: dict[str, str] = {
     "relevance": "relevance_score:desc",
@@ -58,7 +60,7 @@ _ARXIV_RE = re.compile(r"(?:arxiv\.org/(?:abs|pdf|html)/|^)(\d{4}\.\d{4,5})(?:v\
 # list endpoints: skip the heavy fields (abstract index, references) unless --long asks for abstracts
 _LIST_SELECT = (
     "id,doi,title,publication_year,cited_by_count,"
-    "open_access,primary_location,authorships"
+    "open_access,primary_location,authorships,is_retracted"
 )
 _LIST_SELECT_LONG = _LIST_SELECT + ",abstract_inverted_index"
 
@@ -81,6 +83,14 @@ class Work:
     # omit `locations`). oa_url is one *landing page*; these are the actual PDFs, which
     # dodge the bot-blocks that stop landing-page extraction cold (e.g. MDPI).
     oa_pdf_urls: list[str] = field(default_factory=list)
+    is_retracted: bool | None = None  # None = not known (S2 results)
+
+    @property
+    def marked_title(self) -> str:
+        """The title, starting with RETRACTED when the paper is (publishers often don't say so)."""
+        if self.is_retracted and not self.title.lower().startswith("retracted"):
+            return f"RETRACTED: {self.title}"
+        return self.title
 
     @property
     def full_text_urls(self) -> list[str]:
@@ -111,7 +121,7 @@ def _resolve_id(ref: str) -> str:
 
 
 class PapersError(config.KoError):
-    """OpenAlex's daily budget is spent."""
+    """OpenAlex's daily budget is spent, it is limiting requests, or it rejected the query."""
 
 
 def _refusal(resp, key: str | None) -> RuntimeError | None:
@@ -119,7 +129,7 @@ def _refusal(resp, key: str | None) -> RuntimeError | None:
     `ko ai` stops and says so instead of trying another source."""
     if resp.status_code == 401 and key:
         return config.MissingKeyError(f"OpenAlex doesn't recognise OPENALEX_API_KEY: {KEY_HELP}")
-    if resp.status_code not in (403, 429):
+    if resp.status_code not in (400, 403, 429):
         return None
     try:
         body = resp.json()
@@ -127,6 +137,8 @@ def _refusal(resp, key: str | None) -> RuntimeError | None:
         return None
     if not isinstance(body, dict):
         return None
+    if resp.status_code == 400 and body.get("message"):
+        return PapersError(f"OpenAlex: {body['message']}", "usage")
     if body.get("reason") == "daily_budget":
         if key:
             return PapersError("OpenAlex: today's budget for your key is spent; it resets at midnight UTC", "upstream")
@@ -145,17 +157,24 @@ def _get(path: str, params: dict | None = None) -> dict:
 
     key = os.environ.get("OPENALEX_API_KEY", "").strip()
     headers = {"Authorization": f"Bearer {key}"} if key else {}  # a header, so errors that show the URL don't show it
-    # 429 here is the per-second limit (a spent budget raises); 5xx comes and goes under load
-    for attempt in range(3):
+    # 429 here is the per-second limit (a spent budget raises): 1 a second for --semantic, so several
+    # agents at once wait their turn, at random so they don't collide again. 5xx comes and goes under load.
+    server_errors = 0
+    for attempt in range(10):
         resp = httpx.get(f"{OPENALEX}{path}", params=params, headers=headers, timeout=30, follow_redirects=True)
         if refusal := _refusal(resp, key):
             raise refusal
-        if resp.status_code in (429, 500, 502, 503) and attempt < 2:
-            time.sleep(1.0 * (attempt + 1))
-            continue
-        break
+        if resp.status_code == 429 and attempt < 9:
+            time.sleep(random.uniform(1, 4))
+        elif resp.status_code in (500, 502, 503) and server_errors < 2:
+            server_errors += 1
+            time.sleep(server_errors)
+        else:
+            break
     if resp.status_code == 404:
         raise LookupError(f"OpenAlex has no record for {path.removeprefix('/works/')}; try `ko papers search \"<title>\"`")
+    if resp.status_code == 429:
+        raise PapersError("OpenAlex is limiting requests; run fewer searches at once", "upstream")
     resp.raise_for_status()
     return resp.json()
 
@@ -198,15 +217,20 @@ def _work(d: dict) -> Work:
         abstract=_reconstruct_abstract(d.get("abstract_inverted_index")),
         referenced_works=[w.rsplit("/", 1)[-1] for w in d.get("referenced_works") or []],
         oa_pdf_urls=_oa_pdf_urls(d),
+        is_retracted=d.get("is_retracted"),
     )
 
 
-def _year_filters(since: int | None, until: int | None = None) -> list[str]:
+def _check_years(since: int | None, until: int | None = None) -> None:
     for label, y in (("--since", since), ("--until", until)):
         if y is not None and not (1900 <= y <= 2100):
             raise ValueError(f"{label} must be a 4-digit year (1900-2100), got {y!r}")
     if since is not None and until is not None and since > until:
         raise ValueError(f"--since ({since}) cannot be after --until ({until})")
+
+
+def _year_filters(since: int | None, until: int | None = None) -> list[str]:
+    _check_years(since, until)
     out: list[str] = []
     if since is not None:
         out.append(f"from_publication_date:{since}-01-01")
@@ -225,6 +249,7 @@ def search(
     oa_only: bool = False,
     kind: str | None = None,
     with_abstract: bool = False,
+    semantic: bool = False,
 ) -> list[Work]:
     """Search titles, abstracts and keywords across all publishers. Words are ANDed; `OR`, `NOT`,
     parentheses and "phrases" work. Leaves out datasets, errata and the like, and retracted papers.
@@ -234,23 +259,34 @@ def search(
 
     Filter by `since`/`until` year, `oa_only=True` (open-access copies only), `kind`
     (one of `WORK_TYPES`), and `sort` (`relevance` | `cited` | `recent`).
+
+    `semantic=True` matches by meaning instead: for a plain question or a pasted abstract (up to
+    1,500 characters), where ANDed keywords find junk. Closest first, at most 50, no other sort.
     """
     if sort not in SEARCH_SORTS:
         raise ValueError(f"invalid --sort {sort!r}; choose one of: {', '.join(SEARCH_SORTS)}")
     if kind is not None and kind not in WORK_TYPES:
         raise ValueError(f"invalid --type {kind!r}; choose one of: {', '.join(WORK_TYPES)}")
-    filters = [
-        f"type:{kind}" if kind else "is_traditional:true",
-        *_year_filters(since, until),
-    ]
+    if semantic:  # it takes neither `sort` nor the usual filters for dates and for `is_traditional`
+        if sort != "relevance":
+            raise ValueError(f"--semantic lists the closest match first; it can't take --sort {sort}")
+        if n > SEMANTIC_MAX_N:
+            raise ValueError(f"--semantic returns at most {SEMANTIC_MAX_N} results, not {n}")
+        _check_years(since, until)
+        filters = [f"type:{kind or '|'.join(WORK_TYPES)}", "is_retracted:false"]
+        if since or until:
+            filters.append(f"publication_year:{since or ''}-{until or ''}")
+        how = {"search.semantic": query}
+    else:
+        filters = [f"type:{kind}" if kind else "is_traditional:true", "is_retracted:false", *_year_filters(since, until)]
+        how = {"search.title_abstract_keywords": query, "sort": SEARCH_SORTS[sort]}
     if oa_only:
         filters.append("is_oa:true")
     data = _get(
         "/works",
         {
-            "search.title_abstract_keywords": query,
+            **how,
             "filter": ",".join(filters),
-            "sort": SEARCH_SORTS[sort],
             "per_page": n,
             "select": _LIST_SELECT_LONG if with_abstract else _LIST_SELECT,
         },
@@ -258,17 +294,16 @@ def search(
     return [_work(d) for d in data["results"]]
 
 
+def record(ref: str) -> Work:
+    """One work from OpenAlex: metadata, abstract, open-access links (Unpaywall's data), retraction."""
+    return _work(_get(f"/works/{_resolve_id(ref)}"))
+
+
 def get(ref: str) -> Work:
-    """One work: full metadata, reconstructed abstract, and S2 tldr (if keyed)."""
-    work = _work(_get(f"/works/{_resolve_id(ref)}"))
+    """`record`, plus the S2 tldr (if keyed)."""
+    work = record(ref)
     work.tldr = _s2_tldr(work.doi)
     return work
-
-
-def oa_url(ref: str) -> str:
-    """Best open-access URL for a DOI/arxiv id, '' if none (OpenAlex = Unpaywall data)."""
-    d = _get(f"/works/{_resolve_id(ref)}")
-    return (d.get("open_access") or {}).get("oa_url") or ""
 
 
 def cites(

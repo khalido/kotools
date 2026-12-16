@@ -322,7 +322,7 @@ def test_a_doi_whose_paper_is_over_the_limit_says_so(monkeypatch):
             raise doc.SpendLimit("60 pages need OCR.")
         pytest.fail("fell through to the landing page")
 
-    monkeypatch.setattr(papers, "oa_url", lambda doi: "https://oa.example/p.pdf")
+    monkeypatch.setattr(papers, "record", lambda doi: papers._work({"open_access": {"oa_url": "https://oa.example/p.pdf"}}))
     real = fetch.fetch
     monkeypatch.setattr(fetch, "fetch", lambda url, save=True, **k: too_big(url, save) if "oa.example" in url else real(url, save=save, **k))
     with pytest.raises(doc.SpendLimit):

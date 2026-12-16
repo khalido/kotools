@@ -878,7 +878,7 @@ def test_fetch_bare_doi_without_oa_copy_goes_to_doi_org(monkeypatch):
         seen.append(str(url))
         return httpx.Response(200, html=_page(""), request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(papers, "oa_url", lambda doi: "")
+    monkeypatch.setattr(papers, "record", lambda doi: papers._work({}))
     monkeypatch.setattr(fetch.httpx, "get", fake_get)
     fetch.fetch("10.1234/abc")
     assert seen[0] == "https://doi.org/10.1234/abc"
@@ -1067,3 +1067,14 @@ def test_agent_tool_passes_the_warning_on(monkeypatch):
 
     monkeypatch.setattr(fetch, "fetch", lambda url, **kw: fetch.Fetched(text="stub", source="live", warning="short page: x"))
     assert _toolsets.fetch_url("https://x.org") == "stub\n\n[short page: x]"
+
+
+@pytest.mark.parametrize("oa", ["", "https://repo.org/paper"])
+def test_fetching_a_retracted_doi_says_so(monkeypatch, oa):
+    from ko import papers
+
+    work = papers._work({"is_retracted": True, "open_access": {"oa_url": oa}})
+    monkeypatch.setattr(papers, "record", lambda doi: work)
+    _serve(monkeypatch, "<html><body><article>" + "<p>The paper itself, in many words, again and again.</p>" * 60 + "</article></body></html>")
+    assert fetch.fetch("https://doi.org/10.1234/abc", fresh=True).warning == fetch.RETRACTED
+    assert fetch.fetch("https://doi.org/10.1234/abc").warning == fetch.RETRACTED  # from the cache too

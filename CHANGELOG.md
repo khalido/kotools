@@ -15,6 +15,8 @@ Cut a release with the repo's `/release` skill.
 
 ### Added
 - `ko papers` takes a free `OPENALEX_API_KEY` ($1 a day, about 1,000 searches; OpenAlex now allows about 100 without one). A spent budget or a bad key fails at once and says what to do.
+- `ko papers search --semantic` finds papers by meaning: give it a plain question or a pasted abstract (at most 50 results, closest first).
+- `ko papers get`, `cites` and `refs` mark retracted papers: the title starts with RETRACTED, and `--json` has `is_retracted`. When `get` or `ko fetch <doi>` returns the text, the notice is on stderr (`warning` in `ko fetch --json`). `search` leaves them out.
 
 ### Changed
 - `ko papers search` matches titles, abstracts and keywords instead of full text, and includes conference papers, books, reports and theses: "attention is all you need" now finds the paper. `--type` takes the new types; `refs` covers the first 100 references (was 50).
@@ -25,7 +27,7 @@ Cut a release with the repo's `/release` skill.
 
 ### Fixed
 - `ko hf top --date/--week/--month` returned today's list whatever the period.
-- `ko fetch` treats OpenReview's browser check as a wall, not as the page.
+- `ko fetch` treats OpenReview's browser check and ScienceDirect's error page as walls, not as the page.
 - `ko publish`: the Cloudflare token and account id come from one source, never mixed. A corrupt `publish.json` is an error instead of an empty list.
 - `ko doctor` says when `rm` and `list --cf` can't work (no token, or no account id).
 

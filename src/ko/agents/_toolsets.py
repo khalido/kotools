@@ -208,9 +208,12 @@ def papers_search(
     sort: str = "relevance",
     oa_only: bool = False,
     with_abstract: bool = False,
+    semantic: bool = False,
 ) -> list[Work]:
     """Cross-publisher paper search via OpenAlex: journals, conferences, preprints, books, reports, theses.
     Matches title, abstract and keywords, not full text. Words are ANDed; OR, NOT, ( ) and "phrases" work.
+    `semantic=True` matches by meaning instead: give it a plain question or an abstract,
+    up to 1,500 characters (max n=50, no `sort`).
     Retracted papers and datasets are left out.
     Filter with `since` (4-digit year), `sort` ('relevance'|'cited'|'recent'), `oa_only=True`,
     or `with_abstract=True` to triage abstracts in one call."""
@@ -223,6 +226,7 @@ def papers_search(
         sort=sort,
         oa_only=oa_only,
         with_abstract=with_abstract,
+        semantic=semantic,
     )
 
 
@@ -235,7 +239,7 @@ def papers_cites(
     oa_only: bool = False,
 ) -> list[Work]:
     """Papers citing a given paper (by DOI or arxiv id) — walk the citation graph forward.
-    Use `since` (year) + `sort='recent'` to avoid old mega-surveys."""
+    Use `since` (year) + `sort='recent'` to avoid old mega-surveys. Check `is_retracted` before relying on one."""
     return _try("papers_cites", papers_mod.cites, ref, n=n, since=since, sort=sort, oa_only=oa_only)
 
 
@@ -249,7 +253,7 @@ def papers_refs(ref: str, n: int = 10) -> list[Work]:
 
 @papers.tool_plain
 def papers_get(ref: str) -> Work:
-    """Metadata for any paper by DOI/arxiv id (title, authors, year, journal, citations, open-access url, tldr, abstract). Works for journal papers that arxiv_fetch/hf_get can't reach; use to verify a citation is real."""
+    """Metadata for any paper by DOI/arxiv id (title, authors, year, journal, citations, open-access url, tldr, abstract, is_retracted). Works for journal papers that arxiv_fetch/hf_get can't reach; use to verify a citation is real."""
     return _try("papers_get", papers_mod.get, ref)
 
 
