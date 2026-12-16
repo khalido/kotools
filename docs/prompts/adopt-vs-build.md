@@ -8,7 +8,7 @@ installed packages, not documentation.
 ## Read first
 
 - `/Users/ko/code/kotools/CLAUDE.md` — what ko is, its principles, its subcommands
-- `/Users/ko/code/kotools/docs/assistant.md` §2.5 — a first pass at this question, done
+- `git show v2026.12.14:docs/assistant.md` §2.5 (since retired) — a first pass at this question, done
   2026-08-19. It has an overlap table and a code-mode benchmark. **Treat it as a starting
   hypothesis to verify or refute, not as fact.**
 - `/Users/ko/.claude/CLAUDE.md` — Ko's global preferences. Two rules govern this
@@ -76,7 +76,7 @@ against this with evidence.
   This is the single biggest input to how aggressive the recommendation should be.
 - **Does adopting force a heavier install?** ko is one flat dependency list. Which
   capabilities need extras, and what do they pull in transitively?
-- **Does `CodeMode` help on ko's real toolsets?** `docs/assistant.md` benchmarked a
+- **Does `CodeMode` help on ko's real toolsets?** The retired `assistant.md` benchmarked a
   synthetic tool. Re-run the question against `news`/`papers`/`web` — real latency, real
   failure modes, cheap tiers (`basic`, `medium`). Does Monty's restricted stdlib bite on
   tools returning dataclasses rather than dicts?
@@ -110,4 +110,4 @@ A single markdown document:
 
 Be decisive. Ko wants a recommendation, not a survey. Where you're uncertain, say so and
 say what would settle it. Push back on the starting hypothesis if the evidence disagrees —
-`docs/assistant.md` §2.5 was written fast and wants adversarial review.
+The retired `assistant.md` §2.5 was written fast and wants adversarial review.

@@ -15,32 +15,27 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
    - `ko doctor` flags a missing account id.
    - The stale `ko prompt publish` brief is deleted.
 - **Packages upgraded** (2026-12-16): 22 in `uv.lock`, wrangler 4.152 → 4.173 in `package-lock.json`. Suite passes (1,377); live checks on llm (text, audio, schema), decide, sum, ai, arXiv fetch, exa, x, gmail, drive, cal, pdf, doc, `yt -s` through the gateway, and a wrangler dry run. google-genai is now 3.x: it defaults to API `v1`, but pydantic-ai sets `v1beta`, so ko is unaffected. Its free-tier route was only tested as far as a key error (no key set). The installed `ko` is still on the old versions: reinstall with the command under "Where things stand".
-- **Paper tools fixed** (2026-12-16; WORKLOG has the why): `ko arxiv` queues across processes and caches, `ko papers` takes KO's OpenAlex key (in `~/.zshrc.local`, $1 a day) and searches titles and abstracts of every work type, `ko hf top` respects its period, `ko fetch` warns on short pages. Reviewed by Gemini, then the arXiv queue was rewritten from its findings, and reviewed again by `/ko-review` and Gemini. An Opus big-picture review (2026-12-16) then cleared the push.
+- **Paper tools fixed** (2026-12-16; WORKLOG has the why): `ko arxiv` queues across processes and caches, `ko papers` takes KO's OpenAlex key (in `~/.zshrc.local`, $1 a day) and searches titles and abstracts of every work type, `--semantic` searches by meaning, retracted papers are marked, `ko hf top` respects its period, `ko fetch` warns on short pages. Reviewed by Gemini, then the arXiv queue was rewritten from its findings, and reviewed again by `/ko-review` and Gemini. An Opus big-picture review (2026-12-16) then cleared the push.
 
 ## Next, in order
 
-1. **Paper tools: next** (checked live 2026-12-16, not built):
-   - Retraction flag on `papers get`, `cites`, `refs` (OpenAlex `is_retracted`, free). `papers get 10.1016/j.ijantimicag.2020.105949` is retracted and ko doesn't say so.
-   - Search by meaning (`search.semantic`, $0.001, 1 a second, doesn't accept `is_traditional`): keyword search gives junk for a plain question, this gives good hits.
-   - `ko fetch` on a JSON API URL opens a browser and wraps the JSON in backticks.
-   - OpenReview has no route (its page and API both refuse scripts): look for an arXiv copy, or download by hand and use `ko doc`.
-   - Not building a reference checker: agents can do that with `papers get`.
+1. **Paper tools: leftovers.** `ko fetch` on a JSON API URL opens a browser and wraps the JSON in backticks. OpenReview has no route (its page and API both refuse scripts): look for an arXiv copy, or download by hand and use `ko doc`. `papers bib` and `papers similar` don't say when a paper is retracted.
 2. **`ko publish` follow-ups.** The key fixes from the Gemini review are done (CHANGELOG Unreleased). Only KO runs `ko publish`, for quick throwaway sites, so the `khalido.dev` default stays. Still open:
    - The overwrite guard `worker_exists()` passes when it can't tell (no token). KO has the `KO_CLOUDFLARE_*` pair, so it works here.
    - `list --cf` never flags Workers that were deleted on Cloudflare; `worker_domains()` keeps one hostname per Worker.
    - Existing site configs keep `*.workers.dev` on. Only new sites get `workers_dev: false`.
    - Prototype on its own: `wrangler deploy --assets <dir> --name <n>` for `ko publish report.html`, with no config file (check the flag exists first). Also a plain Worker for PIN-only sites, so they need no Hono or `npm install`.
-3. **Google MCP rule, deadline 1 Feb 2027 — [issue #4](https://github.com/khalido/kotools/issues/4):** evaluate Google's MCP servers against every ko Google command (does MCP do all we need, and how well?), then decide how ko serves both callers: KO at a shell on REST, agents through an agentic client. Evaluation by mid-January. Plan and sources: `docs/google-mcp.md`.
+3. **Google MCP rule: KO takes this on in January, deadline 1 Feb 2027 — [issue #4](https://github.com/khalido/kotools/issues/4):** evaluate Google's MCP servers against every ko Google command (does MCP do all we need, and how well?), then decide how ko serves both callers: KO at a shell on REST, agents through an agentic client. Evaluation by mid-January. Plan and sources: `docs/google-mcp.md`. KO's leaning: keep the ko commands and have them call Google's MCP servers when an agent is the caller. Check that against the terms first.
 4. **`ko wa` follow-ups:** a read-only `wa` toolset for `ko ai`; `send --reply-to` in a group is untested (may need wacli's `--reply-to-sender`); a cross-chat unread digest is the one case for reading `wacli.db` directly.
 5. **The Pi:** v2026.12.14 is on PyPI (12-14); `uv tool install --python 3.15 kotools`, keys in `~/.config/ko/config.toml` `[keys]` over ssh, and `[commands] enabled`. `ko doctor` still prints the Google accounts block there, and `sum`'s LLM key has no row when `llm` isn't listed.
 6. **One agent follow-ups** (`docs/ideas.md` "One agent: follow-ups"): KO's call on tool overlap; prompt caching. Also proposed, not built: `gmail draft send` refuses a draft with Gmail-only image links (gate in the module).
-7. **`ko drive share <id> <email> --role`** (always confirmed): deferred by KO 2026-12-13, the browser does it. `mv` into a shared drive: sfl-mes moved a Sheet sfl owns, from another account's My Drive folder into a shared drive, with the same addParents/removeParents call (2026-12-13; id and link kept). A folder and a file another account owns are untested; sfl-mes doesn't need them (they copy the lab's files).
+7. **`ko drive share <id> <email> --role`** (always confirmed): deferred by KO 2026-12-13, the browser does it. `mv` into a shared drive: a Sheet moved from another account's My Drive folder into a shared drive with the same addParents/removeParents call (2026-12-13; id and link kept). A folder and a file another account owns are untested.
 8. **Key registry:** one table of API keys that `ko doctor` rows are generated from.
-9. Decide `ko brief`'s future (keep, fold into `ko ai`, or drop). The logs show no runs from 7 Nov to 16 Dec.
+9. **`ko brief` stays** (KO, 2026-12-16: wants to use it). It hasn't run since at least 7 Nov, so run it once, fix what's broken, and find out what would make it a daily habit.
 10. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
 11. **`ko decide --each`** cuts rows over 1,600 characters and doesn't say so (`_EACH_ROW_MAX_CHARS`, `llm.py`). That breaks fail-loud.
 12. From the Opus review: one cache helper in `dirs.py` (near-copies in fetch, arxiv, flight, polymarket; polymarket crashes on a corrupt file), and a `live` marker so the test suite stops making small paid calls.
-13. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
+13. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`tests/test_gsheets.py:494`).
 14. **Saved links from jaldi** (KO asked 2026-12-16; proposed, not built): an optional, read-only command over `item`, `item_tag` and `item_fts` in `~/Library/Application Support/jaldi/content.db`. Open it with `mode=ro`, read named columns only, stay out of the way where the file is missing, and print the age of the last X sync. X bookmarks need a user sign-in, which jaldi has, so ko needs no X OAuth of its own.
 
 ## `ko wa`: things the code can't tell you
@@ -54,7 +49,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Waiting on KO
 
-- **Push, and reinstall `ko`:** the packages, publish and paper-tool commits of 2026-12-16 are local only. The installed `ko` runs this source with the old packages until it's reinstalled (command under "Where things stand"); do it when no other session is using `ko`.
+- **Reinstall `ko`:** the installed one runs this source with the old packages until then (command under "Where things stand"); do it when no other session is using `ko`.
 - **`GEMINI_FREE_API_KEY` is commented out** in `~/.config/ko/config.toml`, so `ko yt -s` pays the gateway. Uncomment it, or say it was deliberate.
 - **jaldi's X sign-in has expired**, so no new bookmarks arrive: jaldi Settings ▸ Accounts ▸ X ▸ Reconnect. `ko x` uses its own bearer token and works.
 - **Yank kotools 2026.7.14 and 2026.7.27 on PyPI** (KO's login). They break on mcp 2.x, and uv picks them on Python 3.14.
