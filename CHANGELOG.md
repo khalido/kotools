@@ -21,6 +21,7 @@ Cut a release with the repo's `/release` skill.
 ### Changed
 - `ko papers search` matches titles, abstracts and keywords instead of full text, and includes conference papers, books, reports and theses: "attention is all you need" now finds the paper. `--type` takes the new types; `refs` covers the first 100 references (was 50).
 - `ko arxiv search` and `info` take turns across all ko processes, 3 seconds apart as arXiv asks, and cache results for 6 hours. `-n` goes up to 1,000. Parallel agents no longer get HTTP 429s. `ko arxiv fetch` reads authors from the abstract page, not the API.
+- `ko brief` reads unread mail from the last two days (it was the newest 10 of any age), grouped by thread and without promotions, knows the date, links what it recommends, and no longer adds advice of its own.
 - `ko fetch` warns when a page is short (a landing page, or one that needs JavaScript) and lists the PDFs it links to (`warning` in `--json`); `ko papers get` skips such pages.
 - **Breaking:** `ko publish rm` deletes only sites ko published from this machine; `--force` deletes any other Worker on the account.
 - New `ko publish` sites on a custom domain no longer stay live on `*.workers.dev` too.

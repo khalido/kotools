@@ -12,6 +12,9 @@ Sends calendar and email content to the configured LLM (see --raw to skip).
 
 from __future__ import annotations
 
+MAIL_DAYS = 2
+MAIL_MAX = 75  # threads per account: a personal inbox got over 25 unread in half a day
+
 
 def _try(label: str, fn, *args, **kwargs) -> tuple[str, str]:
     """Call fn(); on an error, return a one-liner fallback note instead of raising. Our bugs and
@@ -67,31 +70,37 @@ def _today_events() -> str:
 
 
 def _unread_email() -> str:
-    """Unread inbox per signed-in account, ~10 messages each, one line per message."""
+    """Unread inbox threads from the last `MAIL_DAYS` days, per signed-in account; Gmail's
+    Promotions and Social tabs left out, mailing lists marked (newsletters, but GitHub notices too)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from ko import gmail
 
     accounts = _accounts_or_active()
-    blocks = []
-    for acct in accounts:
+    query = f"in:inbox is:unread newer_than:{MAIL_DAYS}d -category:promotions -category:social"
+
+    def block(acct: str) -> str:
         head = f"  [{acct}]" if len(accounts) > 1 else None
         try:
-            msgs = gmail.recent(n=10, unread=True, account=acct)
+            threads = gmail.search_threads(query, MAIL_MAX, account=acct)
         except Exception as e:  # one dead account is a note, like any other brief source
-            blocks.append(f"{head or ''}  ({acct}: {e})")
-            continue
+            return f"{head or ''}  ({acct}: {e})"
         lines = [head] if head else []
-        if not msgs:
+        if not threads:
             lines.append("    (no unread)" if head else "(no unread messages)")
-        for m in msgs:
-            snip = " ".join(m.snippet.split())
-            if len(snip) > 80:
-                snip = snip[:77] + "..."
-            sender = m.from_.split("<")[0].strip().strip('"') or m.from_
-            lines.append(f"  {m.date[:10]}  {sender[:25]:<25}  {m.subject[:50]}")
-            if snip:
+        for t in threads:
+            who = ", ".join(p.split("<")[0].strip().strip('"') or p for p in t.people[-3:])
+            tags = f"  ({t.count} messages)" if t.count > 1 else ""
+            tags += "  (mailing list)" if t.list_unsubscribe else ""
+            lines.append(f"  {t.date[:10]}  {who}  {t.subject}{tags}")
+            if snip := " ".join(t.snippet.split()):
                 lines.append(f"    {snip}")
-        blocks.append("\n".join(lines))
-    return "\n".join(blocks)
+        if len(threads) == MAIL_MAX:
+            lines.append(f"  (newest {MAIL_MAX} only; there may be more)")
+        return "\n".join(lines)
+
+    with ThreadPoolExecutor(len(accounts)) as pool:  # each account has its own client
+        return "\n".join(pool.map(block, accounts))
 
 
 def _hn_top() -> str:
@@ -107,7 +116,7 @@ def _hn_top() -> str:
 
 
 def _hf_top() -> str:
-    """Top 5 daily AI papers, one line each: upvotes, title."""
+    """Top 5 daily AI papers, one line each: upvotes, title, url."""
     from ko import hf
 
     papers = hf.top(n=5)
@@ -117,7 +126,7 @@ def _hf_top() -> str:
     # reads like the HN section above it
     papers = sorted(papers, key=lambda p: p.upvotes, reverse=True)
     return "\n".join(
-        f"  {p.upvotes:>3}▲  {p.title}" for p in papers
+        f"  {p.upvotes:>3}▲  {p.title}  {p.hf_url}" for p in papers
     )
 
 
@@ -126,26 +135,32 @@ def gather() -> list[tuple[str, str]]:
 
     Returns a list of (section_title, text) pairs in display order.
     """
-    sections = [
-        _try("Today", _today_events),
-        _try("Unread email", _unread_email),
-        _try("Hacker News", _hn_top),
-        _try("AI papers (HF)", _hf_top),
-    ]
-    return sections
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(2) as pool:
+        news = pool.submit(_try, "Hacker News", _hn_top)
+        papers = pool.submit(_try, "AI papers (HF)", _hf_top)
+        # these two in turn: they share each account's Google token, and the first may refresh it
+        google = [_try("Today", _today_events), _try(f"Unread email, last {MAIL_DAYS} days", _unread_email)]
+        return [*google, news.result(), papers.result()]
 
 
 def render_raw(sections: list[tuple[str, str]]) -> str:
     """Format gathered sections as plain text for --raw output or LLM input."""
-    parts = []
+    from datetime import datetime
+
+    from ko import gcal
+
+    parts = [f"Now: {datetime.now(gcal.tz()):%A %-d %B %Y, %H:%M}"]
     for title, text in sections:
         parts.append(f"## {title}\n{text}")
     return "\n\n".join(parts)
 
 
-BRIEF_SYSTEM = (
-    "Write a concise morning brief from these sections. "
-    "Scannable markdown: what's on today, emails that actually need attention "
-    "(ignore marketing), the 2-3 HN/paper items worth a click and why, one line each. "
-    "No filler, no preamble."
-)
+BRIEF_SYSTEM = """Write a short morning brief from these sections, as scannable markdown.
+
+1. Today: what's still to come, in order. Leave out what has finished.
+2. Email: first what needs a reply, a decision or an action, with who and what they want; a sign-in, new-device or security alert on an account counts. Then one line naming anything else worth knowing. Leave out marketing and newsletters; "(mailing list)" marks those, but also GitHub notices, which can matter.
+3. Worth a click: 2-3 of the Hacker News and paper items, each with its link copied exactly, and why in a few words.
+
+Use only what the sections say. You see the start of each email, not all of it: when that doesn't show what is wanted, say "check" instead of guessing. Add no advice or plans of your own. If a section failed or says there may be more, end with a line saying so. One line per item, no preamble."""

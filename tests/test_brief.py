@@ -19,7 +19,7 @@ def test_gather_returns_four_sections(monkeypatch) -> None:
     assert len(sections) == 4
     titles = [t for t, _ in sections]
     assert "Today" in titles
-    assert "Unread email" in titles
+    assert "Unread email, last 2 days" in titles
     assert "Hacker News" in titles
     assert "AI papers (HF)" in titles
 
@@ -45,7 +45,7 @@ def test_gather_one_failure_becomes_note(monkeypatch) -> None:
     # Today succeeded — real content
     assert "Stand-up" in section_map["Today"]
     # Unread email failed — should be a note line
-    email_text = section_map["Unread email"]
+    email_text = section_map["Unread email, last 2 days"]
     assert "not authed" in email_text
     # Single line (the error note)
     assert "\n" not in email_text
@@ -100,3 +100,43 @@ def test_try_returns_fn_result_on_success() -> None:
     title, text = brief._try("HN", lambda: "great content")
     assert title == "HN"
     assert text == "great content"
+
+
+def _thread(subject, **kw):
+    from ko.gmail import GmailThread
+
+    base = {"id": "t", "date": "2026-12-16", "people": ["Alice <a@x.com>"], "count": 1, "unread": True, "snippet": "Can you", "last_id": "m"}
+    return GmailThread(subject=subject, **{**base, **kw})
+
+
+def test_unread_email_is_recent_per_account_and_says_when_cut(monkeypatch) -> None:
+    from ko import gmail
+
+    asked = []
+
+    def search(query, n, account):
+        asked.append((account, query))
+        if account == "dead":
+            raise RuntimeError("not signed in")
+        if account == "busy":
+            return [_thread(f"S{i}") for i in range(n)]
+        return [_thread("Plan", count=3), _thread("Digest", list_unsubscribe="<x>")]
+
+    monkeypatch.setattr(gmail, "search_threads", search)
+    monkeypatch.setattr(brief, "_accounts_or_active", lambda: ["home", "busy", "dead"])
+    out = brief._unread_email()
+    assert all("newer_than:2d" in q for _, q in asked) and len(asked) == 3
+    assert "Alice  Plan  (3 messages)" in out and "Digest  (mailing list)" in out
+    assert "(newest 75 only; there may be more)" in out
+    assert "(dead: not signed in)" in out
+    assert out.index("[home]") < out.index("[busy]") < out.index("[dead]")
+
+
+def test_brief_input_has_the_date_and_paper_links(monkeypatch) -> None:
+    from datetime import datetime
+
+    from ko import hf
+
+    monkeypatch.setattr(hf, "top", lambda n: [hf.Paper("2612.1", "T", 5, datetime(2026, 12, 16), "")])
+    assert "https://huggingface.co/papers/2612.1" in brief._hf_top()
+    assert brief.render_raw([("Today", "x")]).startswith("Now: ")

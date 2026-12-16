@@ -200,9 +200,9 @@ def test_brand_path_prefers_env_over_config(monkeypatch, tmp_path):
 
 
 def test_a_bare_brand_name_is_an_identity_in_the_brands_dir(monkeypatch, tmp_path):
-    """`--brand syntech` picks which identity to send as, without a path in the command."""
+    """`--brand acme` picks which identity to send as, without a path in the command."""
     monkeypatch.setenv("KO_CONFIG_DIR", str(tmp_path))
-    assert pdf.brand_path("syntech") == tmp_path / "brands" / "syntech.yml"
+    assert pdf.brand_path("acme") == tmp_path / "brands" / "acme.yml"
 
 
 def test_a_brand_ref_that_looks_like_a_path_stays_one(monkeypatch, tmp_path):
@@ -279,8 +279,8 @@ def test_unknown_brand_name_errors_listing_available(monkeypatch, tmp_path):
     """The --style contract's twin: a typo'd brand must be distinguishable from 'no brand'."""
     monkeypatch.setenv("KO_CONFIG_DIR", str(tmp_path))
     (tmp_path / "brands").mkdir()
-    (tmp_path / "brands" / "syntech.yml").write_text("name: Syntech")
-    with pytest.raises(ValueError, match="syntech"):
+    (tmp_path / "brands" / "acme.yml").write_text("name: Acme")
+    with pytest.raises(ValueError, match="acme"):
         pdf.load_brand("syntch")
 
 

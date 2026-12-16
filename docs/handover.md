@@ -31,7 +31,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 6. **One agent follow-ups** (`docs/ideas.md` "One agent: follow-ups"): KO's call on tool overlap; prompt caching. Also proposed, not built: `gmail draft send` refuses a draft with Gmail-only image links (gate in the module).
 7. **`ko drive share <id> <email> --role`** (always confirmed): deferred by KO 2026-12-13, the browser does it. `mv` into a shared drive: a Sheet moved from another account's My Drive folder into a shared drive with the same addParents/removeParents call (2026-12-13; id and link kept). A folder and a file another account owns are untested.
 8. **Key registry:** one table of API keys that `ko doctor` rows are generated from.
-9. **`ko brief` stays** (KO, 2026-12-16: wants to use it). It hasn't run since at least 7 Nov, so run it once, fix what's broken, and find out what would make it a daily habit.
+9. **`ko brief`: make it a daily habit** (KO wants to use it). Run and fixed 2026-12-16; about 35 s and $0.004. Open: how it reaches KO each morning (a note to self on WhatsApp doesn't notify; Chota could send it), TickTick tasks due today, and speed (mail is fetched one thread at a time).
 10. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
 11. **`ko decide --each`** cuts rows over 1,600 characters and doesn't say so (`_EACH_ROW_MAX_CHARS`, `llm.py`). That breaks fail-loud.
 12. From the Opus review: one cache helper in `dirs.py` (near-copies in fetch, arxiv, flight, polymarket; polymarket crashes on a corrupt file), and a `live` marker so the test suite stops making small paid calls.

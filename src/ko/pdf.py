@@ -98,8 +98,8 @@ def brand_names() -> list[str]:
 
 
 def brand_path(ref: str | Path | None = None) -> Path | None:
-    """Resolve a brand reference to a file. A bare name — `syntech` — means
-    `<config>/brands/syntech.yml`: identity is per-sender, not per-repo, so one document
+    """Resolve a brand reference to a file. A bare name — `acme` — means
+    `<config>/brands/acme.yml`: identity is per-sender, not per-repo, so one document
     can be sent as any of them without a path in the command. Anything containing a
     separator or ending .yml/.yaml is used as a path, so an out-of-tree brand still works.
     `--brand ""` explicitly renders unbranded. With no ref: KO_BRAND env > `[pdf] brand`

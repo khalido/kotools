@@ -201,10 +201,10 @@ def _thread(t: dict) -> GmailThread:
     )
 
 
-def search_threads(query: str, n: int = 10) -> list[GmailThread]:
+def search_threads(query: str, n: int = 10, account: str | None = None) -> list[GmailThread]:
     """Threads with any message matching a Gmail query, newest activity first. One metadata
     fetch per thread."""
-    svc = service("gmail")
+    svc = service("gmail", account=account)
     try:
         resp = svc.users().threads().list(userId="me", q=query, maxResults=n).execute(num_retries=3)
         return [
