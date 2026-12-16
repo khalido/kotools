@@ -24,7 +24,7 @@ dependencies = [
     "google-api-python-client>=2.198.0",
     "google-auth>=2.56.2",
     "google-auth-oauthlib>=1.4.0",
-    "httpx>=0.28.1",  # stays: exa-py/arxiv2markdown/mcp/google-genai pin it; we don't import it
+    "httpx>=0.28.1",  # stays: exa-py/arxiv2markdown pin it; we don't import it
     "httpx2>=2.12,<3",  # our own HTTP (`import httpx2 as httpx`) — pydantic's kept-API fork; OS trust store, not certifi (see WORKLOG 2026-08-31)
     "liteparse>=2.15",  # page_label, image_mode="none", is_complex (ko doc)
     "loguru~=0.7.3",
