@@ -44,7 +44,7 @@ Newest first. Big picture only — git commits have the detail; candidate ideas 
 
 ## 2026-12-09 — `ko wa`: WhatsApp via wacli
 
-- **Why:** agents in project repos (Everx, MES) need the project's WhatsApp group and people: read what Abid sent, fetch the file, hear Umair's voice note, and a channel to message KO.
+- **Why:** agents in project repos need the project's WhatsApp group and people: read what someone sent, fetch the file, hear a voice note, and a channel to message KO.
 - **wacli, not the Mac app's DB, not neonize.** The Mac app's `ChatStorage.sqlite` sits behind Full Disk Access, which is per app and would open all of Group Containers to the terminal. neonize (Python over whatsmeow) stores only the session, `connect()` never returns, one maintainer. wacli (Go, MIT, whatsmeow) already syncs to SQLite with FTS5, resolves names and @lid senders, and has a JSON contract. ko shells out to `wacli --json`, reads with `--read-only`.
 - **CLI, not wacli.db.** A wacli read takes 65 ms, and wacli says its schema can change between releases. Revisit only for a cross-chat digest.
 - **wacli never syncs on its own.** Reads answer from the archive (`scope: local_archive`). ko syncs first when wacli's `last_sync_at` is over 15 min old (~8 s with `--idle-exit 2s`), never while a `sync --follow` holds the lock; a failed sync reads the archive with a note. No ko state: wacli's timestamp is the one source.

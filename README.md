@@ -61,7 +61,7 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 
 | Command | What it does | What I use it for |
 |---|---|---|
-| `ko wa` | WhatsApp through [wacli](https://wacli.sh), with ko as a linked device: chats, read one or several chats, search, download files (`-t` turns a voice note into English text), send (opt-in) | `ko wa "SFL MES" --since 1d`; `ko wa --from abid` |
+| `ko wa` | WhatsApp through [wacli](https://wacli.sh), with ko as a linked device: chats, read one or several chats, search, download files (`-t` turns a voice note into English text), send (opt-in) | `ko wa "Project chat" --since 1d`; `ko wa --from alice` |
 | `ko wa me` | message me, headed with the project and agent that sent it; no send setting needed | an agent sends me a PDF or a finding |
 
 ### Make and manage

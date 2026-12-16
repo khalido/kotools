@@ -273,4 +273,4 @@ def test_read_merges_several_chats(fake):
 
 
 def test_route_several_chats():
-    assert cli._route(["wa", "mes", "umair"]) == ["wa", "read", "mes", "umair"]
+    assert cli._route(["wa", "mes", "alice"]) == ["wa", "read", "mes", "alice"]

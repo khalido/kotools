@@ -266,7 +266,7 @@ def account_lines(lookup: bool = True) -> list[str]:
 
 
 def account_banner() -> str:
-    """`sfl · khalidomar@syntechfibres.com` — which account a command is reading/writing.
+    """`sfl · you@sfl.com` — which account a command is reading/writing.
     Local files only, no API call."""
     name = google_auth.active_account()
     email = google_auth.account_status(name, lookup=False).email

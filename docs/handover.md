@@ -19,7 +19,12 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Next, in order
 
-1. **Paper tools: leftovers.** OpenReview has no route in ko (its page and API both refuse scripts); look for an arXiv copy, or download by hand and use `ko doc`. Optional: `rerank=true` on `ko papers search` (doubles the cost; not tested).
+1. **Paper tools: next** (checked live 2026-12-16, not built):
+   - Retraction flag on `papers get`, `cites`, `refs` (OpenAlex `is_retracted`, free). `papers get 10.1016/j.ijantimicag.2020.105949` is retracted and ko doesn't say so.
+   - Search by meaning (`search.semantic`, $0.001, 1 a second, doesn't accept `is_traditional`): keyword search gives junk for a plain question, this gives good hits.
+   - `ko fetch` on a JSON API URL opens a browser and wraps the JSON in backticks.
+   - OpenReview has no route (its page and API both refuse scripts): look for an arXiv copy, or download by hand and use `ko doc`.
+   - Not building a reference checker: agents can do that with `papers get`.
 2. **`ko publish` follow-ups.** The key fixes from the Gemini review are done (CHANGELOG Unreleased). Only KO runs `ko publish`, for quick throwaway sites, so the `khalido.dev` default stays. Still open:
    - The overwrite guard `worker_exists()` passes when it can't tell (no token). KO has the `KO_CLOUDFLARE_*` pair, so it works here.
    - `list --cf` never flags Workers that were deleted on Cloudflare; `worker_domains()` keeps one hostname per Worker.
@@ -34,8 +39,9 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 9. Decide `ko brief`'s future (keep, fold into `ko ai`, or drop). The logs show no runs from 7 Nov to 16 Dec.
 10. `ko decided "<question>"`: a Jev judge over WORKLOG, CLAUDE.md files and `docs/` so agents check before asking (KO wants it; sketch first).
 11. **`ko decide --each`** cuts rows over 1,600 characters and doesn't say so (`_EACH_ROW_MAX_CHARS`, `llm.py`). That breaks fail-loud.
-12. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
-13. **Saved links from jaldi** (KO asked 2026-12-16; proposed, not built): an optional, read-only command over `item`, `item_tag` and `item_fts` in `~/Library/Application Support/jaldi/content.db`. Open it with `mode=ro`, read named columns only, stay out of the way where the file is missing, and print the age of the last X sync. X bookmarks need a user sign-in, which jaldi has, so ko needs no X OAuth of its own.
+12. From the Opus review: one cache helper in `dirs.py` (near-copies in fetch, arxiv, flight, polymarket; polymarket crashes on a corrupt file), and a `live` marker so the test suite stops making small paid calls.
+13. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`tests/test_gsheets.py:494`); retire `docs/assistant.md` and `docs/yaad.md`.
+14. **Saved links from jaldi** (KO asked 2026-12-16; proposed, not built): an optional, read-only command over `item`, `item_tag` and `item_fts` in `~/Library/Application Support/jaldi/content.db`. Open it with `mode=ro`, read named columns only, stay out of the way where the file is missing, and print the age of the last X sync. X bookmarks need a user sign-in, which jaldi has, so ko needs no X OAuth of its own.
 
 ## `ko wa`: things the code can't tell you
 
