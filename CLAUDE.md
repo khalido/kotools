@@ -27,7 +27,7 @@ This file is a stub, not a manual — same rule as agent-browser/herdr: **the in
 - **Thin wrappers.** One self-contained module per domain over one upstream SDK; parameter names match the SDK.
 - **Help lines carry their weight — on a budget.** Docstring = one sentence (+one example if it composes). A flag needing a paragraph means the flag is wrong. Rationale goes to WORKLOG, never `--help`. `ko --help` must stay skimmable; visible aliases noted on one line, registered `hidden=True`.
 - **stdout = data, stderr = everything else.** Plain text/TSV default, `--json` when structure matters, errors as `{error, code}` under `--json`, exit codes 0/1/2 (empty results are success).
-- **Built in public.** This repo is on GitHub: no people's names, messages, work emails or client details in docs, examples or tests.
+- **Built in public.** This repo is on GitHub: no people's names, messages, work emails or client details in docs, examples or tests. `scripts/pre-push` stops a push that adds a word from KO's private list (`~/.config/ko/private-words.txt`); its docstring has the install line for a new clone. Never skip it with `--no-verify` or edit the list to get through: ask KO.
 - **One file per domain.** No shared `utils/` until three callers exist.
 
 ## Stack

@@ -2,6 +2,14 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-17 — A push check for private names
+
+- **Why:** keeps private names out of a public repo. Agents that write here also read KO's mail and calendar (`ko brief`).
+- **A pre-push hook over a list kept outside the repo.** It reads every new commit, not the final diff, because text a later commit removes is still published. It checks added lines, file names, authors, branch and tag names, commit and tag messages, and stops the push when the list is missing or empty.
+- **Whole words only:** matching inside words flagged 38 ordinary lines. So `AliceNotes` passes: add a known handle as its own entry.
+- **A binary file stops the push** until KO adds it to `BINARY_OK`, because nothing can read it for names.
+- **Limits:** lock files are skipped. It only knows the words on the list, and only runs where it's installed. GitHub web edits, issues, release notes and PyPI uploads don't go through it.
+
 ## 2026-12-16 — Paper tools: arXiv queue, OpenAlex key and search, short pages
 
 - **arXiv:** 72 of 170 runs that morning got a 429 with three agent sessions going; each process paced only itself. Now one lock file holds the time of the next allowed request, written before each request so a killed process can't lose it. One 80 s deadline covers the wait and the retries, because agents' shells are often killed at 120 s. Ten at once: all answered, in 49 s. The arxiv library has no timeout option, so ko sets one on its private `_session` (a test covers it). A query is always one request, up to 1,000 results (500 took 1.3 s, 1,000 took 11 s): later pages would run outside the queue and its deadline.

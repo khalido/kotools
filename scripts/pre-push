@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+r"""Git pre-push hook: stop a push whose new text holds a word from a private list.
+
+This repo is public; the list isn't in it: ~/.config/ko/private-words.txt, one word or phrase a
+line, `#` for comments. Every new commit is checked (added lines, file names, message, author),
+since text removed by a later commit is still published; so are branch names, tag names and tag
+messages. A file git can't show as text stops the push too, unless it is listed in BINARY_OK.
+
+Install (a wrapper, not a link: git skips a dangling link silently, this stops the push):
+  printf '#!/bin/sh\nexec "$(dirname "$0")/../../scripts/pre-push" "$@"\n' > .git/hooks/pre-push
+  chmod +x .git/hooks/pre-push
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("KO_CONFIG_DIR") or Path.home() / ".config" / "ko")
+WORDS = CONFIG / "private-words.txt"
+NO_LOCKS = [":(exclude)uv.lock", ":(exclude)package-lock.json"]
+BINARY_OK = []  # paths of binary files KO has looked at
+UNREADABLE = "not readable as text"
+
+
+def git(*args):
+    out = subprocess.run(["git", *args], capture_output=True, check=True).stdout
+    return out.decode("utf-8", "replace")
+
+
+def new_text(commit):
+    """(where, line) for the author, message, file names and added lines of a commit."""
+    for line in git("log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", commit).split("\n"):
+        yield "author or message", line
+    show = ["-c", "core.quotePath=false", "-c", "log.showRoot=true", "show", "--format=", "--diff-filter=d"]
+    show += ["--diff-merges=first-parent", "--no-ext-diff", "--no-textconv", "--no-color"]
+    # names on their own: a binary or empty file has no `+++` line in the diff
+    for name in git(*show, "--name-only", "-z", commit, "--", ".", *NO_LOCKS).split("\0"):
+        yield "file name", name
+    path, in_hunk = "", False
+    # split on \n only: splitlines() also breaks on \f, \r and U+2028, and the rest would have no `+`
+    for line in git(*show, "--unified=0", "--dst-prefix=b/", commit, "--", ".", *NO_LOCKS).split("\n"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk and line.startswith("+++ "):
+            path = line[6:]
+        elif not in_hunk and line.startswith("Binary files ") and not any(ok in line for ok in BINARY_OK):
+            yield UNREADABLE, line
+        elif in_hunk and line.startswith("+"):
+            yield path, line[1:]
+
+
+def main():
+    try:
+        lines = [w.split("#")[0].split() for w in WORDS.read_text(encoding="utf-8-sig").splitlines()]
+    except OSError as e:
+        sys.exit(f"push stopped: can't read the private word list ({e})")
+    # between the words of a phrase, anything that isn't a letter: Ann Lee, ann_lee, ann-lee
+    words = [r"[\W\d_]+".join(map(re.escape, w)) for w in lines if w]
+    if not words:
+        sys.exit(f"push stopped: {WORDS} has no words in it")
+    # a whole word, where `_`, a digit, `-` or `.` ends one: alice_notes.md and alice2 both count
+    pattern = re.compile(rf"(?<![^\W\d_])(?:{'|'.join(words)})(?![^\W\d_])", re.IGNORECASE)
+
+    commits, texts = [], []
+    for ref in sys.stdin.read().splitlines():
+        _, sha, remote_ref, _ = ref.split()
+        if set(sha) == {"0"}:  # deleting a branch
+            continue
+        texts.append((sha, "branch or tag name", remote_ref))
+        if git("cat-file", "-t", sha).strip() == "tag":
+            texts += [(sha, "tag message", line) for line in git("cat-file", "tag", sha).split("\n")]
+        commits += git("rev-list", "--reverse", sha, "--not", f"--remotes={sys.argv[1]}").split()
+    texts += [(commit, *text) for commit in dict.fromkeys(commits) for text in new_text(commit)]
+
+    found = []
+    for sha, where, line in texts:
+        if where == UNREADABLE:
+            found.append(f"  {sha[:7]} {where}: {line}")
+        elif m := pattern.search(line):
+            found.append(f"  {sha[:7]} {where}: {line[max(0, m.start() - 60) : m.end() + 60].strip()}")
+    if found:
+        sys.exit("\n".join([
+            "push stopped: private words, or files that can't be checked, in what would be published",
+            *found,
+            "Reword it in the commit that added it (a later commit still publishes the text).",
+            f"The list is {WORDS}; only KO decides that a word or a file is fine.",
+        ]))
+
+
+if __name__ == "__main__":
+    main()
