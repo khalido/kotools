@@ -14,6 +14,7 @@ Cut a release with the repo's `/release` skill.
 ## [Unreleased]
 
 ### Added
+- `ko x post <url>` (or `ko x <url>`) reads one X post in full, with what it quotes or replies to, for about half a cent a post. `ko fetch <url>` does too, and has X confirm who wrote it: about 1.5 cents a post.
 - `ko papers` takes a free `OPENALEX_API_KEY` ($1 a day, about 1,000 searches; OpenAlex now allows about 100 without one). A spent budget or a bad key fails at once and says what to do.
 - `ko papers search --semantic` finds papers by meaning: give it a plain question or a pasted abstract (at most 50 results, closest first).
 - `ko papers get`, `cites` and `refs` mark retracted papers: the title starts with RETRACTED, and `--json` has `is_retracted`. When `get` or `ko fetch <doi>` returns the text, the notice is on stderr (`warning` in `ko fetch --json`). `search` leaves them out.
@@ -27,6 +28,9 @@ Cut a release with the repo's `/release` skill.
 - New `ko publish` sites on a custom domain no longer stay live on `*.workers.dev` too.
 
 ### Fixed
+- `ko fetch` warns when the publisher marks an article as paid: you may have only the free preview (`warning` in `--json`). It used to return a paid Substack post's preview as if it were the whole post.
+- `ko fetch` leaves out reader comments on Substack posts; they followed the post with nothing to mark them.
+- `ko x` showed 0 reposts on every post; it now shows the count, and its cost estimate includes X's charge for authors. Links in all `ko x` posts are the real ones, not `t.co`.
 - `ko hf top --date/--week/--month` returned today's list whatever the period.
 - `ko fetch` treats OpenReview's browser check and ScienceDirect's error page as walls, not as the page.
 - `ko publish`: the Cloudflare token and account id come from one source, never mixed. A corrupt `publish.json` is an error instead of an empty list.

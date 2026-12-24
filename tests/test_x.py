@@ -287,3 +287,183 @@ def test_note_tweet_full_text_and_cli_search_flags(monkeypatch):
     assert seen["q"] == "claude code -is:retweet"
     assert len(r.stdout) > 350
     assert "[x · 1 post(s) read" in r.stderr
+
+
+def test_post_id_takes_links_and_ids_only() -> None:
+    assert x.post_id("https://x.com/someone/status/123?s=19") == "123"
+    assert x.post_id("twitter.com/i/web/status/45/photo/1") == "45"
+    assert x.post_id(" 678 ") == "678"
+    for other in ("https://x.com/someone", "https://x.com/i/lists/9", "ai", "https://example.com/a/status/1"):
+        assert x.post_id(other) is None
+
+
+def _reply(data, **includes):
+    return SimpleNamespace(get_by_id=lambda pid, **kw: {"data": data, "includes": includes, "errors": [{"detail": "gone"}]})
+
+
+MAIN = {
+    "id": "1", "author_id": "a", "text": "short https://t.co/q",
+    "note_tweet": {"text": "the long text https://t.co/q"},
+    "entities": {"urls": [{"url": "https://t.co/q", "expanded_url": "https://twitter.com/bob/status/2"}]},
+    "referenced_tweets": [{"id": "2", "type": "quoted"}],
+}
+QUOTED = {"id": "2", "author_id": "b", "text": "original"}
+
+
+def _api(monkeypatch, main, quoted, asked: list):
+    def get_by_ids(ids):
+        asked.append(ids)
+        return {"data": [{"id": i, "username": f"user_{i}"} for i in ids]}
+
+    posts_api = _reply(main, posts=[quoted])
+    client = SimpleNamespace(posts=posts_api, users=SimpleNamespace(get_by_ids=get_by_ids))
+    monkeypatch.setattr(x, "_client", lambda: client)
+
+
+def test_get_takes_both_names_from_links_and_reads_no_users(monkeypatch) -> None:
+    asked: list = []
+    _api(monkeypatch, MAIN, QUOTED, asked)
+    got = x.get("https://x.com/alice/status/1")
+    assert [(p.author, p.relation) for p in got] == [("alice", ""), ("bob", "quoted")]
+    assert got[0].text == "the long text https://twitter.com/bob/status/2"  # t.co expanded
+    assert asked == [] and x.cost(got) == pytest.approx(0.01)
+    assert "## Quotes @bob" in x.render(got)
+
+
+def test_get_looks_up_only_the_names_no_link_gives(monkeypatch) -> None:
+    asked: list = []
+    _api(monkeypatch, MAIN, QUOTED, asked)
+    got = x.get("1")  # a bare id has no handle
+    assert asked == [["a"]] and [p.author for p in got] == ["user_a", "bob"]
+    assert x.cost(got) == pytest.approx(0.02)
+
+
+def test_a_reply_takes_the_parent_name_from_the_mention(monkeypatch) -> None:
+    main = {"id": "3", "author_id": "a", "text": "@bob yes",
+            "entities": {"mentions": [{"id": "b", "username": "bob"}]},
+            "referenced_tweets": [{"id": "2", "type": "replied_to"}]}
+    asked: list = []
+    _api(monkeypatch, main, QUOTED, asked)
+    assert [p.author for p in x.get("x.com/alice/status/3")] == ["alice", "bob"] and asked == []
+
+
+def test_get_says_when_x_has_no_such_post(monkeypatch) -> None:
+    monkeypatch.setattr(x, "_client", lambda: SimpleNamespace(posts=_reply(None)))
+    with pytest.raises(LookupError, match="gone"):
+        x.get("1")
+
+
+def test_fetch_reads_a_post_link_through_the_api(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from ko import fetch
+
+    post = x.Post("1", "hello", "alice", datetime(2026, 12, 20, tzinfo=UTC), 1, 0)
+    asked = []
+    monkeypatch.setattr(x, "get", lambda ref, **kw: asked.append((ref, kw)) or [post])
+    r = fetch._fetch("x.com/alice/status/1")
+    assert asked == [("x.com/alice/status/1", {"check_names": True})]
+    assert r.source == "x" and "hello" in r.text and "$0.015" in r.note  # one post, its author looked up
+
+
+def test_post_links_in_their_odd_forms() -> None:
+    for link in ("https://X.com/a/STATUS/7", "m.twitter.com/a/statuses/7", "https://x.com/I/status/7#m"):
+        assert x.post_id(link) == "7"
+    assert x.post_id("https://x.com/a/status/7abc") is None
+    assert x._POST_RE.match("https://x.com/I/status/7").group(1) is None
+
+
+def test_get_rejects_what_is_not_a_post_as_a_usage_error() -> None:
+    from ko.config import KoError
+
+    with pytest.raises(KoError) as e:
+        x.get("nope")
+    assert e.value.code == "usage"
+
+
+def test_bare_post_link_after_x_reads_the_post() -> None:
+    from ko.cli import _route
+
+    assert _route(["x", "https://x.com/a/status/1"])[:2] == ["x", "post"]
+    assert _route(["x", "ai"])[:2] == ["x", "list"]
+
+
+def test_reposts_count_under_either_name() -> None:
+    for key in ("repost_count", "retweet_count"):
+        assert x._post({"id": "1", "public_metrics": {key: 3}}, {}).reposts == 3
+
+
+def test_an_author_without_a_username_still_links() -> None:
+    users = x._usernames({"users": [{"id": "5"}]})
+    assert x._post({"id": "1", "author_id": "5"}, users).url == "https://x.com/i/status/1"
+
+
+def test_x_post_command_reports_a_missing_post_cleanly(monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    def gone(ref):
+        raise LookupError("X returned no post 1")
+
+    monkeypatch.setattr(x, "get", gone)
+    r = CliRunner().invoke(app, ["x", "post", "1", "--json"])
+    assert r.exit_code == 1 and "X returned no post" in r.output and isinstance(r.exception, SystemExit)
+
+
+def test_check_names_ignores_the_handles_in_links(monkeypatch) -> None:
+    asked: list = []
+    _api(monkeypatch, MAIN, QUOTED, asked)
+    got = x.get("https://x.com/OpenAI/status/1", check_names=True)
+    assert asked == [["a", "b"]] and [p.author for p in got] == ["user_a", "user_b"]
+    assert x.cost(got) == pytest.approx(0.03)
+
+
+def test_a_name_x_sent_beats_the_link(monkeypatch) -> None:
+    main = {"id": "3", "author_id": "a", "text": "hi", "entities": {"mentions": [{"id": "a", "username": "alice"}]}}
+    asked: list = []
+    _api(monkeypatch, main, QUOTED, asked)
+    assert x.get("https://x.com/OpenAI/status/3")[0].author == "alice" and asked == []
+
+
+def test_a_parent_x_does_not_return_is_named(monkeypatch) -> None:
+    main = {"id": "3", "author_id": "a", "text": "yes", "referenced_tweets": [{"id": "9", "type": "replied_to"}]}
+    reply = {"data": main, "errors": [{"resource_id": "9", "detail": "Not authorized"}]}
+    monkeypatch.setattr(x, "_client", lambda: SimpleNamespace(posts=SimpleNamespace(get_by_id=lambda pid, **kw: reply)))
+    got = x.get("https://x.com/alice/status/3")
+    assert len(got) == 1 and "Replies to post 9" in got[0].note and "Not authorized" in x.render(got)
+
+
+def test_get_reads_the_new_field_names_too(monkeypatch) -> None:
+    new = {"note_tweet": "note_post", "referenced_tweets": "referenced_posts"}
+    asked: list = []
+    _api(monkeypatch, {new.get(k, k): v for k, v in MAIN.items()}, QUOTED, asked)
+    got = x.get("https://x.com/alice/status/1")
+    assert got[0].text.startswith("the long text") and [p.relation for p in got] == ["", "quoted"]
+
+
+def test_fetch_turns_x_errors_into_codes_and_archive_skips_x(monkeypatch) -> None:
+    from ko import config, fetch
+    from ko.agents import _toolsets
+
+    def fails(error):
+        def get(ref, **kw):
+            raise error
+        monkeypatch.setattr(x, "get", get)
+
+    for error, code in (
+        (config.MissingKeyError("X_BEARER_TOKEN is not set."), "config"),
+        (LookupError("gone"), "not_found"),
+        (config.KoError("X API error 503", "upstream"), "upstream"),
+    ):
+        fails(error)
+        with pytest.raises(fetch.FetchError) as e:
+            fetch._fetch("https://x.com/a/status/1")
+        assert e.value.code == code
+    fails(config.MissingKeyError("X_BEARER_TOKEN is not set."))
+    assert "X_BEARER_TOKEN" in _toolsets.fetch_url("https://x.com/a/status/1")  # a note, not an abort
+
+    fails(AssertionError("asked X"))
+    archived = fetch.Fetched(text="saved copy", source="wayback")
+    monkeypatch.setattr(fetch, "_wayback", lambda *a, **kw: archived)
+    assert fetch._fetch("https://x.com/a/status/1", archive=True).text == "saved copy"

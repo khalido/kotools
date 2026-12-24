@@ -32,7 +32,7 @@ adds a letterhead, Contents and numbered sections. The inverse of `ko doc`.
 
 **Research** — `ko papers search|get|cites|refs|bib|similar` (cross-publisher via OpenAlex; `--since`, `--sort`, `--oa`, `--type`, `--semantic` (by meaning), `--long`; takes DOIs, arxiv ids, or W-ids), `ko arxiv search|info|fetch` (`--cat`, `--since`, `--sections`, `--tree`; bare `ko arxiv <id>`), `ko hf top|search|info|get|models` (HF Daily Papers + open-weight models), `ko pkg <name|owner/repo>...` (npm/PyPI/GitHub versions, advisories, peer deps, release notes, lockfile check).
 
-**News + social** — `ko hn top|search|item` (Hacker News; `--days`, `--show`, `--ask`, `--comments`, `--depth`), `ko x search|list|user` (X — **costs
+**News + social** — `ko hn top|search|item` (Hacker News; `--days`, `--show`, `--ask`, `--comments`, `--depth`), `ko x post|search|list|user` (X; `ko x <post-url>` reads one post — **costs
 real money per read**, mind `--n`).
 
 **Odds** — `ko polymarket` / `ko odds` (Polymarket, free): bare = trading now, `ko polymarket

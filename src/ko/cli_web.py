@@ -17,6 +17,7 @@ from ._cli_shared import (
     PANEL_WEB,
     _big,
     _die,
+    _die_from,
     _emit_json,
     _fmt_day,
     _link,
@@ -167,7 +168,7 @@ x_app = _NetTyper(
 app.add_typer(
     x_app,
     name="x",
-    short_help="X (Twitter) search, lists, and user timelines (X_BEARER_TOKEN).",
+    short_help="X (Twitter) posts, search, lists, and user timelines (X_BEARER_TOKEN).",
     rich_help_panel=PANEL_WEB,
 )
 
@@ -1270,11 +1271,12 @@ def pdf(
 
 
 def _echo_posts(posts: list[x_mod.Post], as_json: bool, *, long: bool = False) -> None:
-    typer.echo(f"[x · {len(posts)} post(s) read · ~${len(posts) * 0.005:.3f}]", err=True)
+    typer.echo(f"[x · {len(posts)} post(s) read · ~${x_mod.cost(posts):.3f}]", err=True)
     if as_json:
         # asdict() misses @property fields — inject url explicitly so JSON consumers
         # get the post link (text path already shows it via the property directly).
-        typer.echo(json.dumps([{**asdict(p), "url": p.url} for p in posts], default=str))
+        rows = [{k: v for k, v in asdict(p).items() if k != "user_read"} | {"url": p.url} for p in posts]
+        typer.echo(json.dumps(rows, default=str))
         return
     for p in posts:
         date = p.created_at.strftime("%Y-%m-%d")
@@ -1284,7 +1286,10 @@ def _echo_posts(posts: list[x_mod.Post], as_json: bool, *, long: bool = False) -
             text = " ".join(p.text.split())  # collapse newlines for scanability
             if len(text) > 200:
                 text = text[:200] + "…"
-        typer.echo(f"@{p.author}  {date}  {p.likes}♥ {p.reposts}rt")
+        relation = f"{p.relation.replace('_', ' ')}: " if p.relation else ""
+        typer.echo(f"{relation}@{p.author}  {date}  {p.likes}♥ {p.reposts}rt")
+        if p.note:
+            typer.echo(f"  {p.note}")
         for line in text.splitlines() or [""]:
             typer.echo(f"  {line}")
         typer.echo(f"  {p.url}")
@@ -1292,6 +1297,20 @@ def _echo_posts(posts: list[x_mod.Post], as_json: bool, *, long: bool = False) -
 
 
 # --- x commands ---
+
+
+@x_app.command("post")
+def x_post(
+    ref: str = typer.Argument(..., help="a post link (x.com/<handle>/status/<id>) or post id"),
+    as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
+) -> None:
+    """One post in full, with what it quotes or replies to: `ko x <post-url>`. The author is
+    the link's handle, unchecked; `ko fetch <post-url>` has X confirm it (1¢ more per author)."""
+    try:
+        posts = x_mod.get(ref)
+    except Exception as e:
+        _die_from(e, as_json=as_json)
+    _echo_posts(posts, as_json, long=True)
 
 
 @x_app.command("search")
@@ -1451,7 +1470,7 @@ def fetch_cmd(
     ),
     as_json: bool = typer.Option(
         False, "--json", help="array of {url, title, source, tokens, note, warning, text}, or {url, error, code} per failed URL: "
-        "blocked, not_found, network, not_public, timeout, usage or error"
+        "blocked, not_found, network, not_public, timeout, usage, config, upstream or error"
     ),
     fresh: bool = typer.Option(False, "--fresh", help="skip the local cache (default: reuse a fetch < 1 h old)"),
     public_only: bool = typer.Option(
@@ -1472,6 +1491,8 @@ def fetch_cmd(
 ) -> None:
     """URL → clean markdown, routed by host (arxiv, YouTube, PDF, reddit, wikipedia), with
     archive.today for paywalls and Wayback for dead links. Takes several URLs.
+    X post links use the paid X API (about 1.5¢ a post, 3¢ with a quoted one).
+    Warns when a page is marked paid (you may have only the preview); leaves out Substack comments.
     Shortcut: `ko <url>`. Alias: `ko webfetch`."""
     # Sequential fetch, mirroring `ko exa get`: per-URL failures go to stderr and are skipped;
     # exit 0 if any URL succeeded, 1 if all failed.

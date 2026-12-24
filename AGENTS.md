@@ -15,13 +15,13 @@ A box may enable only some commands (`[commands] enabled` in config.toml): `ko -
 - **`--json` for structure.** Most read commands take it. The shape is a JSON array of objects unless the command's `--help` says otherwise. Exceptions: `ko tv --json` and `ko movie --json` are `{top, matches}` (plus `reviews` with `-r`), `ko book --json` is `{book, reviews}`, `ko decide --json` (single item) is a single object (`--each --json` is an array of `{row, decision}` / `{row, error}`), `ko hn item --json` is `{story, comments}`, `ko reddit thread --json` is `{post, comments}`, `ko papers get --json`, `ko hf info --json`, `ko arxiv info --json`, `ko llms <target> --json` (directory mode is an array), `ko flight --json` (and `board`/`trip`), `ko usage --json`, `ko prompt <name> --json`, and `ko mcp inspect|call|auth-info|servers --json` are single objects (`ko flight` prints `[]` on miss; `ko mcp servers --json` prints `{}` when empty), and `ko gsheets get --json` is a 2D array.
   - Under `--json`, **errors are a JSON object on stderr**: `{"error": "...", "code": "..."}`, plus `"fix": "<command>"` when one command resolves it (e.g. `ko google auth sfl`). `code` is a coarse label: `usage` (exit 2; Typer's own flag-parse errors still print usage text), `config` (missing key or bad config), `auth` (Google/Cloudflare creds), `not_found`, `network`, `upstream`, `aborted`, or `error`, plus command-specific codes (`ko fetch` below; `ko yt`: `ip_blocked`, `no_captions`, `private`, `quota`; `ko mcp`: `connect`, `call`). In text mode the fix reads "— run `<command>`".
   - Under `--json`, **empty results are `[]` on stdout** (plus a note on stderr), so a downstream `jq` never chokes.
-  - `ko fetch --json` keeps one row per URL. A failed row has `code`: `blocked`, `not_found`, `network`, `not_public`, `timeout`, `usage` (not a web URL; exit 2) or `error`. Use `--live-only` for a privately shared link, and `--timeout` to cap a URL.
+  - `ko fetch --json` keeps one row per URL. A failed row has `code`: `blocked`, `not_found`, `network`, `not_public`, `timeout`, `usage` (not a web URL; exit 2), `config` (an X post link with no `X_BEARER_TOKEN`), `upstream` (X API error) or `error`. Use `--live-only` for a privately shared link, and `--timeout` to cap a URL.
 - **A command that writes a file prints only that file's path to stdout**, so it composes: `ko gmail draft new … -a "$(ko pdf status.md)"`. Notes about the render go to stderr.
 
 ## Exit codes
 
 - `0`: success, including empty results.
-- `1`: runtime error (network, auth, bad upstream). One clean line on stderr, no traceback. An unset API key lands here too, including mid-run in `ko ai` and `ko agent`, which abort rather than work around the missing tool. The line names the env var and where to get a key. A traceback means a bug in `ko` itself, never your input: report it. `ko logs --errors --json` gives where it crashed (`error_at`).
+- `1`: runtime error (network, auth, bad upstream). One clean line on stderr, no traceback. An unset API key lands here too, including mid-run in `ko ai` and `ko agent`, which abort rather than work around the missing tool (except an X post link in `fetch_url`: the agent is told the key is missing and carries on). The line names the env var and where to get a key. A traceback means a bug in `ko` itself, never your input: report it. `ko logs --errors --json` gives where it crashed (`error_at`).
 - `2`: usage error (bad flags or args; Typer prints usage to stderr).
 
 ## What costs money
@@ -49,7 +49,7 @@ List commands take `-n` or `--n` to bound output (default around 10); both spell
 - `ko <file>` → `ko doc <file>` (PDF/Office/image → text), when the argument is an existing file.
 - A long document: write it once (`ko doc report.pdf -o /tmp/report.txt`), then search that file (`grep -n -i -C4 "total assets" /tmp/report.txt | head -40`; several terms in one loop). Each `ko doc` run parses the whole file again, and the nearest `<!-- page N -->` line above a hit is the page to cite.
 - `ko yt <url>` → `ko yt transcript <url>`. Anything after `yt` that isn't `info`, `channel` or `transcript` is a video.
-- `ko x <name>` → `ko x list <name>`. Anything after `x` that isn't an x subcommand is a list name.
+- `ko x <name>` → `ko x list <name>`; `ko x <post-url>` → `ko x post <post-url>`. Anything else after `x` that isn't an x subcommand is a list name.
 - `ko tt` (alias `ko todo`) → `ko tt lists`; `ko tt <name>` → `ko tt items <name>`. Anything that isn't `lists`, `items`, `add`, `done` or `search` is a list name.
 - `ko <group> help` → `ko <group> --help`, at group level including nested groups (`ko help`, `ko exa help`, `ko gmail draft help`). After a leaf command `help` is an ordinary argument: `ko hn search help` searches for "help". `--help` works at every level.
 - `ko publish [dir]` → `ko publish up [dir]`. Anything after `publish` that isn't a publish subcommand is a folder or a flag for `up`.

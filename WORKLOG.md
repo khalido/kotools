@@ -2,6 +2,21 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-25 — Substack: paid previews and comments
+
+- **Why:** a paid Substack post came back as its preview (322 of 4,619 words) with no warning, so an agent could sum up the preview as the article. Free posts were already complete, custom domains included.
+- **The signal is schema.org's `isAccessibleForFree: false`**, not a Substack rule, so other publishers that set it warn too. Metered sites set it and still send the text, hence "may be only the preview".
+- **Comments** go by Substack's own section id, so custom domains and Wayback copies are covered.
+
+## 2026-12-22 — Reading one X post
+
+- **Why:** `ko fetch` on a post link returned X's "enable JavaScript" page. It now goes to the X API, so agents need no new command.
+- **It brings the quoted or replied-to post** (one level), because a quote-post often makes no sense without it. Each is billed.
+- **Cost:** X lists $0.005 a post and $0.010 a user, per thing returned (not checked against the Developer Console). So `ko x post` asks for no users where it can: names come from X's own @mentions, then the pasted link and the quoted post's link, unchecked. `ko fetch` pays for the lookup (`check_names`), because agents open links other people wrote and `x.com/<anyone>/status/<id>` opens whoever wrote the post.
+- **Gemini review** found `ko fetch` passing only the id to `get`, which paid for the author; the test stubbed `get` and ignored its argument.
+- **`/ko-review`** then found the faked-author case, a missing key coming back as code `error` (and stopping a whole `ko ai` run), deleted parents dropped silently, and only X's old field names being read. All fixed. A missing X key is now a note to the agent, not an abort: `fetch_url` works without it for every other link.
+- **Not done:** long-form X Articles aren't expanded.
+
 ## 2026-12-17 — A push check for private names
 
 - **Why:** keeps private names out of a public repo. Agents that write here also read KO's mail and calendar (`ko brief`).

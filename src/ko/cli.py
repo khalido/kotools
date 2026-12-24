@@ -400,7 +400,7 @@ def _route(args: list[str]) -> list[str]:
     """Deterministic bare-argument routing (explicit command names always win). Pure:
     takes the args after the program name, returns the rewritten list. Shortcuts:
     trailing `help` == `--help` at group level only; `ko <url>` -> `fetch <url>`;
-    `ko <file>` -> `doc <file>`; `ko x <name>` -> `x list <name>`; `ko tt <name>` ->
+    `ko <file>` -> `doc <file>`; `ko x <name>` -> `x list <name>`; `ko x <post-url>` -> `x post <post-url>`; `ko tt <name>` ->
     `tt items <name>`; `ko yt <url>` -> `yt transcript <url>`; `ko hn [id]` -> `top`/`item`;
     `ko hf [id]` -> `top`/`info`; `ko pkg <name>` -> `pkg info <name>`;
     `ko polymarket [words]` -> `top`/`search`; `ko publish [dir]` -> `publish up [dir]`;
@@ -434,7 +434,11 @@ def _route(args: list[str]) -> list[str]:
             x_known = {c.name for c in x_app.registered_commands}
             j, saw_ddash = _first_pos(args, 1, frozenset({"-n", "--n"}))
             if j < len(args) and (saw_ddash or args[j] not in x_known):
-                args.insert(1, "list")
+                # a post link reads the post; anything else is a list name, id or URL
+                from ko.x import post_id
+
+                is_post = not args[j].isdigit() and post_id(args[j])
+                args.insert(1, "post" if is_post else "list")
     elif args[0] in ("tt", "todo"):
         if args[1:] and args[1] in ("--help", "-h"):
             return args

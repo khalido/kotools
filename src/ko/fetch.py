@@ -1,6 +1,9 @@
-"""URL → clean markdown. The universal "thing → text" command, fully local/free.
+"""URL → clean markdown. The universal "thing → text" command, local and free
+except X posts and scanned PDFs (OCR).
 
 Deterministic routing, no LLM:
+- X post links (x.com/…/status/…) → the X API, with what the post quotes (~$0.015 a post); the
+  site serves a script-less caller only a "enable JavaScript" page
 - arxiv.org/abs|pdf links → arxiv2md (LaTeX-source markdown beats any PDF parse — measured)
 - reddit thread → the same path on a public mirror, trying a ladder in order
   (safereddit.com → reddit.synth.download); direct reddit fetching fails every
@@ -18,6 +21,7 @@ Deterministic routing, no LLM:
   for it), parse via liteparse; `save=False` parses from temp and discards
 - a page with a markdown version (its `<link rel="alternate">`, else `<page>.md`, the llms.txt
   convention) → that, as the site wrote it; no standard exists, so every answer is checked
+- Substack (any domain) → the generic path, minus reader comments, which it prints unmarked
 - everything else → trafilatura extraction (best-in-benchmark boilerplate removal)
 - when the free live fetch fails, the rescuers run IN PARALLEL and the most-preferred
   one that succeeds wins (`_rescue`):
@@ -72,6 +76,7 @@ from lxml.etree import SubElement
 from . import arxiv as arxiv_mod
 from . import config
 from . import doc as doc_mod
+from . import x as x_mod
 from . import yt as yt_mod
 from .dirs import cache_dir
 
@@ -382,6 +387,8 @@ def _extract(html: str, url: str) -> str | None:
     tree = trafilatura.load_html(html)
     if tree is None:
         return None
+    for comments in tree.xpath('//*[@id="substack-comments"]'):
+        comments.drop_tree()  # else they follow the post unmarked, as if its author wrote them
     for pre in list(tree.iter("pre")):
         lang = _code_lang(pre)
         text = _code_text(pre)
@@ -465,8 +472,20 @@ def _pdf_links(html: str, page: httpx.URL) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
+# schema.org's flag, which publishers set for search engines. Some set it and send the whole text
+# anyway (metered sites), so the warning says "may".
+_PAID_RE = re.compile(r'"isAccessibleForFree"\s*:\s*"?false\b', re.IGNORECASE)
+PAID = "paid article: this may be only the free preview"
+
+
+def _paid(html: str) -> str:
+    """The warning for a page its publisher marks as not free, else ""."""
+    scripts = re.findall(r"<script\b[^>]*ld\+json[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL)
+    return PAID if any(_PAID_RE.search(s) for s in scripts) else ""
+
+
 def _warn_if_short(r: Fetched, resp: httpx.Response) -> Fetched:
-    if len(r.text) < _SHORT_PAGE_CHARS:
+    if len(r.text) < _SHORT_PAGE_CHARS and not r.warning:  # a paid preview is already explained
         r.warning = "short page: it may be a landing page, or need JavaScript"
         if pdfs := _pdf_links(resp.text, resp.url):
             more = f" (+{len(pdfs) - _MAX_PDF_LINKS} more)" if len(pdfs) > _MAX_PDF_LINKS else ""
@@ -501,7 +520,7 @@ def _wayback(url: str, date: str | None = None) -> Fetched:
         raise RuntimeError(f"Wayback snapshot of {url} yielded no extractable content")
     if _walled(text):
         raise RuntimeError(f"Wayback snapshot of {url} is a bot check, not the page")
-    return Fetched(text=text, source="wayback", note=f"wayback snapshot {ts}")
+    return Fetched(text=text, source="wayback", note=f"wayback snapshot {ts}", warning=_paid(raw.text))
 
 
 def _archive_is(url: str) -> Fetched:
@@ -602,7 +621,7 @@ def _browser(url: str) -> Fetched:
         raise RuntimeError("rendered page had no extractable content")
     if _walled(text):
         raise RuntimeError("rendered page is a bot check")
-    return Fetched(text=text, source="browser", note="rendered in agent-browser")
+    return Fetched(text=text, source="browser", note="rendered in agent-browser", warning=_paid(html))
 
 
 def _exa(url: str) -> Fetched:
@@ -957,6 +976,20 @@ def _fetch(
         # Token count is left to the CLI banner (_fetch_banner) so every source reports it
         # the same way — don't duplicate it in the note.
         return Fetched(text=text, source="yt", note=f"youtube transcript {vid}")
+    # X post links → the X API (~$0.015 a post): the site itself serves only an "enable
+    # JavaScript" page. A bare number isn't a link; --archive asks the archive, not X.
+    if x_mod.post_id(url) and not url.strip().isdigit() and not (archive or archive_is):
+        try:
+            # often a link someone else wrote, and its handle can name the wrong author
+            posts = x_mod.get(url, check_names=True)
+        except LookupError as e:
+            raise FetchError(str(e), "not_found") from None
+        except config.MissingKeyError as e:  # one link, not the whole tool: `ko ai` carries on
+            raise FetchError(str(e), "config") from None
+        except config.KoError as e:
+            raise FetchError(e.msg, e.code) from None
+        note = f"x api · ~${x_mod.cost(posts):.3f}"
+        return Fetched(text=x_mod.render(posts), source="x", note=note, title=f"@{posts[0].author} on X")
     if arxiv_id := _arxiv_id(url):
         # Try HTML/ar5iv/HF markdown first (fast, LaTeX-clean); if that fails or only returns a
         # tiny scaffold, fall through to arxiv.org/pdf so --no-save / --public-only stay honoured.
@@ -1135,4 +1168,5 @@ def _fetch(
         return _rescue(url, date, dead=False, why="the live page had no extractable content")
     if _walled(text):  # 200 with a captcha (Bloomberg: "let us know you're not a robot")
         return _rescue(url, date, dead=False, why="the live page is a bot check")
-    return _warn_if_short(Fetched(text=text, source="live", title=_html_title(resp.text)), resp)
+    page = Fetched(text=text, source="live", title=_html_title(resp.text), warning=_paid(resp.text))
+    return _warn_if_short(page, resp)

@@ -17,10 +17,10 @@ Full docs: **[kotools.khalido.dev](https://kotools.khalido.dev/)**.
 | `ko hf` | [HF Daily Papers](https://huggingface.co/papers): trending ML papers with linked code and models | what's new in ML today, with repos to try |
 | `ko hn` | Hacker News top, search, comment trees (no key) | practitioner signal and the discussion itself |
 | `ko reddit` | Reddit search and comment threads (official app-only OAuth) | `ko reddit <url>` reads a thread; also what `ko fetch` uses for Reddit |
-| `ko x` | X search, lists, user timelines (official [XDK](https://docs.x.com/xdks/python/overview)) | `ko x ai` = my AI list; search a list months back |
+| `ko x` | X posts, search, lists, user timelines (official [XDK](https://docs.x.com/xdks/python/overview)) | `ko x ai` = my AI list; search a list months back |
 | `ko exa` | semantic web search + URL → markdown ([Exa](https://exa.ai)); alias `ko websearch`. Live: news within minutes, and structured pages for weather, transit, sports, markets | posts and lab pages a keyword search misses |
 | `ko news` | recent news on a topic, newest first: date, outlet, headline, key passage (Exa) | `ko news Exa funding -d 2` |
-| `ko fetch` | URL → markdown, routed by host (arxiv, YouTube, PDF, Reddit, Wikipedia); archive.today for paywalls, Wayback for dead links | `ko <url>`: read a page or PDF as text |
+| `ko fetch` | URL → markdown, routed by host (arxiv, YouTube, PDF, Reddit, Wikipedia, X posts, paid); archive.today for paywalls, Wayback for dead links | `ko <url>`: read a page or PDF as text |
 | `ko sum` | fetch + summarize in one step (Gemini Flash-Lite); takes URLs, files or stdin | `ko sum <url>`, `ko hn item 123 \| ko sum` |
 | `ko doc` | PDF / Office / image → text, page-marked for citing; pages with no text layer are OCR'd (DeepSeek on the gateway, ~$0.001 a page; stops and asks over 50 pages or $0.25; `-e vision` for free Apple OCR); `--deep` for multi-column layouts | `ko report.pdf` |
 | `ko ocr serve` | liteparse's OCR server API on 127.0.0.1:8828, for any project running liteparse | `lit parse scan.pdf --ocr-server-url http://127.0.0.1:8828/ocr` |
@@ -85,6 +85,7 @@ Plain text and TSV by default, `--json` for structure, so `ko` pipes into itself
 ko hn item 48480978 | ko llm "summarize the debate; what's the consensus?"
 ko fetch https://example.com/post | ko llm "key claims as bullets"
 ko papers search "retrieval augmented generation" --json | jq -r '.[].doi'
+ko x https://x.com/<user>/status/<id>           # one post in full, and what it quotes (`ko fetch` too)
 ko x search "claude code" --list ai --days 90     # my AI list, 3 months back
 ```
 
@@ -115,7 +116,7 @@ Model calls use two providers, because pydantic-ai can't reach decision models o
 |---|---|---|---|
 | `VERCEL_AI_GATEWAY_API_KEY` | `ko llm`, `ko ai`, agents, `ko sum`, `ko brief`, `ko yt -s`, `ko doc` OCR | 💰 | [Vercel AI Gateway](https://vercel.com/docs/ai-gateway): one prepaid pool, any model (`vercel ai-gateway api-keys create`). Tiers by price: basic = deepseek-v4.1-flash (`ko llm`, `ko ai`, `ko brief`), medium = gpt-6.1-terra, smart = kimi-k3.1-pro (research). Tested models and their host order live in `src/ko/models.py`. Override a tier in `[llm]`, or `-m` per run. |
 | `EXA_API_KEY` | `ko exa`, `ko news`, `ko flight`, agents | 💰 | $7 per 1k searches (contents for 10 results included); contents alone $1 per 1k pages. [exa.ai](https://exa.ai) |
-| `X_BEARER_TOKEN` | `ko x` | 💰 | X API v2 bearer token. Pay-per-use: prepaid credits, ~$0.005 per post read. [developer.x.com](https://developer.x.com) |
+| `X_BEARER_TOKEN` | `ko x`, `ko fetch` on X post links | 💰 | X API v2 bearer token. Pay-per-use: prepaid credits, ~$0.005 per post read and ~$0.010 per author looked up. [developer.x.com](https://developer.x.com) |
 | `OPENROUTER_API_KEY` | `ko decide` (Jev) | 💰 | [OpenRouter](https://openrouter.ai/keys). `TYPESAFE_API_KEY` goes direct to TypeSafe instead. |
 | `GEMINI_API_KEY` | `ko doc --deep --describe`, `-m google:…` | 💰 | Direct Gemini on a paid project, so Google doesn't train on what's sent. |
 | `GEMINI_FREE_API_KEY` | `ko yt -s` (optional) | free | A key from an AI Studio project without billing. When set, `-s` tries Google's free tier first and falls back to the gateway on 503/429. Free-tier content may be used by Google, so ko sends it public video only. Never name it `GEMINI_API_KEY`: Google's SDK reads that automatically. |

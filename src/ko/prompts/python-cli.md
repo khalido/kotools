@@ -102,6 +102,7 @@ always win; shortcuts are deterministic:
 - `ko <url>` → `ko fetch <url>` (arg starts with `http://`/`https://`)
 - `ko <file>` → `ko doc <file>` (arg is an existing file path)
 - `ko x <name>` → `ko x list <name>` (when `<name>` isn't a registered x subcommand)
+- `ko x <post-url>` → `ko x post <post-url>`
 - `ko <anything> help` → `ko <anything> --help` (trailing `help` at any level)
 
 New shortcuts belong in `_route()`; document them in `AGENTS.md`.

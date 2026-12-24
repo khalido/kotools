@@ -130,6 +130,8 @@ def exa_get(urls: list[str]) -> dict[str, str]:
 @web.tool_plain
 def fetch_url(url: str) -> str:
     """Fetch any URL as clean markdown (articles, PDFs, arxiv, Wayback fallback). Read a page found via search.
+    An X post link returns the post and what it quotes or replies to; each costs about 1.5 cents.
+    Substack reader comments are left out. A paid article ends with a note that it may be only the preview.
     A big scan isn't read: over the OCR spend limit, the result says what it would cost, for you to report."""
 
     def read() -> str:

@@ -1,4 +1,4 @@
-# Handover — 2026-12-18
+# Handover — 2026-12-25
 
 Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's open.
 
@@ -14,7 +14,9 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
    - The registry is written with `write_atomic`, and a corrupt one fails loud.
    - `ko doctor` flags a missing account id.
    - The stale `ko prompt publish` brief is deleted.
-- **Packages upgraded** (2026-12-16): 22 in `uv.lock`, wrangler 4.152 → 4.173 in `package-lock.json`. Suite passes (1,377); live checks on llm (text, audio, schema), decide, sum, ai, arXiv fetch, exa, x, gmail, drive, cal, pdf, doc, `yt -s` through the gateway, and a wrangler dry run. google-genai is now 3.x: it defaults to API `v1`, but pydantic-ai sets `v1beta`, so ko is unaffected. Its free-tier route was only tested as far as a key error (no key set). The installed `ko` is still on the old versions: reinstall with the command under "Where things stand".
+- **Packages upgraded** (2026-12-16): 22 in `uv.lock`, wrangler 4.152 → 4.173 in `package-lock.json`. Suite passes (1,377); live checks on llm (text, audio, schema), decide, sum, ai, arXiv fetch, exa, x, gmail, drive, cal, pdf, doc, `yt -s` through the gateway, and a wrangler dry run. google-genai is now 3.x: it defaults to API `v1`, but pydantic-ai sets `v1beta`, so ko is unaffected. Its free-tier route was only tested as far as a key error (no key set).
+- **One X post by link** (2026-12-22): `ko x <url>` and `ko fetch <url>`; half a cent a post for `ko x`, 1.5 cents for `ko fetch`, which has X confirm the author. Reviewed by Gemini and `/ko-review`, findings fixed. The 1-cent author charge is X's list price: check it in the Developer Console. Long retweets in `ko x` lists still end in "…" (full text is one more read each). X Articles (long-form) are untested. Packages upgraded the same day (pydantic-ai 2.83, xdk 0.18.1, wrangler 4.176).
+- **Substack in `ko fetch`** (2026-12-25): paid articles warn that the text may be only the preview (any site with `isAccessibleForFree: false`), and reader comments are left out. The warning doesn't reach archive.today or Exa text.
 - **Packages upgraded again** (2026-12-18): 21 in `uv.lock` (pydantic-ai 2.82, google-genai 3.11, liteparse 2.25, sse-starlette 4.0), wrangler 4.175. Suite passes (1,436); live checks on llm (text, schema), decide, ai, sum, cal, drive, exa, pdf, doc, `yt -s` and `brief --raw`. Not run: a wrangler deploy or dry run.
 - **Paper tools fixed** (2026-12-16; WORKLOG has the why): `ko arxiv` queues across processes and caches, `ko papers` takes KO's OpenAlex key (in `~/.zshrc.local`, $1 a day) and searches titles and abstracts of every work type, `--semantic` searches by meaning, retracted papers are marked, `ko hf top` respects its period, `ko fetch` warns on short pages. Reviewed by Gemini, then the arXiv queue was rewritten from its findings, and reviewed again by `/ko-review` and Gemini. An Opus big-picture review (2026-12-16) then cleared the push.
 - **Push check for private names** (2026-12-17): `scripts/pre-push`, installed in this clone only. The list, `~/.config/ko/private-words.txt`, is not in dotfiles, so it has no backup yet.
@@ -51,7 +53,6 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Waiting on KO
 
-- **Reinstall `ko`:** the installed one runs this source with the old packages until then (command under "Where things stand"); do it when no other session is using `ko`.
 - **`GEMINI_FREE_API_KEY` is commented out** in `~/.config/ko/config.toml`, so `ko yt -s` pays the gateway. Uncomment it, or say it was deliberate.
 - **jaldi's X sign-in has expired**, so no new bookmarks arrive: jaldi Settings ▸ Accounts ▸ X ▸ Reconnect. `ko x` uses its own bearer token and works.
 - **Yank kotools 2026.7.14 and 2026.7.27 on PyPI** (KO's login). They break on mcp 2.x, and uv picks them on Python 3.14.
@@ -71,7 +72,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## Where things stand
 
-- Python 3.15, pydantic-ai 2.82. The installed `ko` is a uv tool env that ignores `uv lock`; reinstall against the lock: `uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/c.txt && uv tool install --reinstall --compile-bytecode -e . -c /tmp/c.txt` (keep `--compile-bytecode`: agent shells set `PYTHONDONTWRITEBYTECODE=1`).
+- Python 3.15, pydantic-ai 2.83. The installed `ko` is a uv tool env that ignores `uv lock`; reinstall against the lock: `uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/c.txt && uv tool install --reinstall --compile-bytecode -e . -c /tmp/c.txt` (keep `--compile-bytecode`: agent shells set `PYTHONDONTWRITEBYTECODE=1`).
 - koevguide calls `ko yt channel --json`; shape changes there break it.
 - ko vs jaldi split stands: no new gmail/cal features in ko.
 - ops/.venv is Python 3.14 with kotools editable by hand; it breaks on its next rebuild.

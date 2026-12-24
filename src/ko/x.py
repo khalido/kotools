@@ -1,6 +1,7 @@
 """X (Twitter) via the official XDK (X API v2). Needs X_BEARER_TOKEN.
 
-Primitives: `search` over recent posts (the API's recent index covers ~the last
+Primitives: `get` — one post by its link or id, with what it quotes or replies to (also how
+`ko fetch` reads a post link: the website only serves a JavaScript notice); `search` over recent posts (the API's recent index covers ~the last
 7 days); `list_posts` — an X list, addressed by name (one of mine; `ko x ai` = my
 AI list), a bare list id, or an `x.com/i/lists/<id>` URL (id/URL read any public
 list directly, no owned/followed lookup); `user_posts` — one user's timeline by
@@ -18,7 +19,10 @@ work app-only. To scope a search: `list:<id>` (a list) / `from:<handle>` operato
 
 💸 Cost (as of 2026-02, X's default is **pay-per-use** — prepaid credits bought in the
 X Developer Console, charged per API call):
-  - ~$0.005 per post read → `ko x search/list/user --n 20` ≈ **$0.10**, `--n 10` ≈ $0.05.
+  - $0.005 per post read and $0.010 per user read, billed on everything returned. The same
+    thing read again the same UTC day is free. `cost()` is the one estimate. `ko x post` takes
+    names from the links, unchecked, so one post ≈ $0.005, with a quoted post ≈ $0.01.
+    `ko fetch` has X confirm each name: ≈ $0.015, and ≈ $0.03 with a quoted post.
   - $0.001 per *owned* read (your own lists/followers) → `ko x lists` ≈ **a cent**.
   - Cap 2M post reads/month (above that = Enterprise). Legacy Basic ($200/mo) / Pro
     ($5k/mo) remain for prior subscribers only. So mind big `--n` and tight loops.
@@ -48,6 +52,7 @@ if TYPE_CHECKING:
 DEFAULT_MAX_RESULTS = 10
 DEFAULT_DAYS = 7  # recent-search index only goes back ~7 days
 DEFAULT_LIST_N = 20
+POST_FIELDS = ["created_at", "public_metrics", "author_id", "note_tweet", "entities"]
 CACHE_FILE = state_file("x_cache.json")  # state, not config — never dotfile-synced
 
 
@@ -74,6 +79,9 @@ class Post:
     created_at: datetime
     likes: int
     reposts: int
+    relation: str = ""  # "quoted", "replied_to" or "retweeted", on a post `get` returns as context
+    user_read: bool = True  # False when no user was looked up (billed) for the name
+    note: str = ""  # what `get` couldn't show: a quoted or replied-to post X didn't return
 
     @property
     def url(self) -> str:
@@ -106,6 +114,17 @@ def _field(obj, name, default=None):
     return getattr(obj, name, default)
 
 
+def _either(obj, *names):
+    """The first of these fields that is set: X is renaming tweet → post, so responses may use either."""
+    return next((v for n in names if (v := _field(obj, n))), None)
+
+
+def _entities(p, kind: str) -> list:
+    """A post's `urls` or `mentions`, from the post and from its long-form text."""
+    boxes = (_field(p, "entities"), _field(_either(p, "note_tweet", "note_post"), "entities"))
+    return [e for box in boxes for e in _field(box, kind) or []]
+
+
 def _post(p, users: dict[str, str]) -> Post:
     metrics = _field(p, "public_metrics") or {}
     if hasattr(metrics, "model_dump"):  # pydantic model or plain dict, per SDK path
@@ -113,8 +132,13 @@ def _post(p, users: dict[str, str]) -> Post:
     created = _field(p, "created_at")
     if isinstance(created, str):
         created = datetime.fromisoformat(created)
-    note = _field(p, "note_tweet")
+    note = _either(p, "note_tweet", "note_post")
     full_text = (_field(note, "text", "") if note else "") or _field(p, "text", "")
+    # X shortens every link to t.co and sends the real address alongside
+    for link in _entities(p, "urls"):
+        short, real = _field(link, "url"), _field(link, "expanded_url")
+        if short and real:
+            full_text = full_text.replace(short, real)
     return Post(
         id=str(_field(p, "id")),
         text=full_text,
@@ -123,8 +147,121 @@ def _post(p, users: dict[str, str]) -> Post:
         ),  # 'i' → x.com/i/status/<id> still resolves
         created_at=created or datetime.now(UTC),
         likes=int(metrics.get("like_count") or 0),
-        reposts=int(metrics.get("retweet_count") or 0),
+        reposts=int(metrics.get("repost_count") or metrics.get("retweet_count") or 0),
     )
+
+
+# the id ends at `/ ? #` or the end, so `/status/1abc` isn't post 1
+_POST_RE = re.compile(
+    r"^(?:https?://)?(?:www\.|mobile\.|m\.)?(?:twitter|x)\.com/(?:i/web|i|(\w+))/status(?:es)?/(\d+)(?=[/?#]|$)",
+    re.IGNORECASE,
+)
+
+
+def post_id(ref: str) -> str | None:
+    """A post link (`x.com/<handle>/status/<id>`) or a bare post id → the id, else None."""
+    ref = ref.strip()
+    if ref.isdigit():
+        return ref
+    m = _POST_RE.match(ref)
+    return m.group(2) if m else None
+
+
+def cost(posts: list[Post]) -> float:
+    """Dollars for reading these posts: each post, plus each author X was asked for, once."""
+    return len(posts) * 0.005 + len({p.author for p in posts if p.user_read}) * 0.010
+
+
+def get(ref: str, *, check_names: bool = False) -> list[Post]:
+    """One post, then the posts it quotes or replies to (one level). Each post is billed.
+
+    Author names come from links where possible, else a lookup (billed). A link's handle can be
+    wrong: X opens `x.com/<anyone>/status/<id>` whoever wrote the post. `check_names` ignores
+    links and looks up every name X didn't send itself; use it for a link KO didn't choose."""
+    import requests
+
+    pid = post_id(ref)
+    if not pid:
+        raise config.KoError(f"not an X post link or id: {ref!r}", "usage")
+    try:
+        resp = _client().posts.get_by_id(
+            pid,
+            post_fields=[*POST_FIELDS, "referenced_tweets"],
+            expansions=["referenced_tweets.id"],
+        )
+        data = _field(resp, "data")
+        if not data:  # deleted, protected or suspended: a 200 with `errors` and no data
+            why = "; ".join(_field(e, "detail", "") for e in _field(resp, "errors") or [])
+            raise LookupError(f"X returned no post {pid}" + (f": {why}" if why else ""))
+        includes = _field(resp, "includes")
+        others = {str(_field(p, "id")): p for p in _either(includes, "posts", "tweets") or []}
+        refs, missing_posts = [], []
+        for r in _either(data, "referenced_tweets", "referenced_posts") or []:
+            kind, rid = _field(r, "type", ""), str(_field(r, "id"))
+            if rid in others:
+                refs.append((kind, others[rid]))
+            else:  # deleted or protected: say so, or a reply reads as a post of its own
+                missing_posts.append(_missing_note(kind, rid, _field(resp, "errors") or []))
+        names = _usernames({"users": _entities(data, "mentions")})  # sent by X, so right
+        if not check_names:
+            names = _linked_names(ref, data, refs) | names
+        authors = [str(_field(p, "author_id")) for p in [data, *(p for _, p in refs)]]
+        looked_up = {}
+        if missing := sorted(set(authors) - set(names)):
+            looked_up = _usernames({"users": _field(_client().users.get_by_ids(ids=missing), "data")})
+    except requests.exceptions.HTTPError as e:
+        status = e.response.status_code if e.response is not None else 0
+        raise config.KoError(f"X API error {status} reading post {pid}: {e}", "upstream") from None
+    except requests.exceptions.RequestException as e:
+        raise config.KoError(f"couldn't reach the X API: {e}", "network") from None
+
+    out = []
+    for relation, raw in [("", data), *refs]:
+        post = _post(raw, names | looked_up)
+        post.relation = relation
+        post.user_read = str(_field(raw, "author_id")) in looked_up
+        out.append(post)
+    out[0].note = " ".join(missing_posts)
+    return out
+
+
+def _missing_note(kind: str, rid: str, errors: list) -> str:
+    ids = ("resource_id", "value")
+    why = next((_field(e, "detail") for e in errors if rid in [str(_field(e, k)) for k in ids]), None)
+    label = _RELATIONS.get(kind, "Refers to ")
+    return f"[{label}post {rid}, which X didn't return: {why or 'no reason given'}]"
+
+
+def _linked_names(ref: str, data, refs: list) -> dict[str, str]:
+    """Author id → username, unchecked, from the caller's link and the link to a quoted post."""
+    names = {}
+    if (m := _POST_RE.match(ref.strip())) and m.group(1):
+        names[str(_field(data, "author_id"))] = m.group(1)
+    for _, post in refs:
+        for link in _entities(data, "urls"):
+            found = _POST_RE.match(_field(link, "expanded_url") or "")
+            if found and found.group(1) and found.group(2) == str(_field(post, "id")):
+                names.setdefault(str(_field(post, "author_id")), found.group(1))
+    return names
+
+
+_RELATIONS = {"quoted": "Quotes ", "replied_to": "Replies to ", "retweeted": "Retweets "}
+
+
+def render(posts: list[Post]) -> str:
+    """Posts as markdown, full text, context posts under their relation."""
+    blocks = []
+    for p in posts:
+        label = _RELATIONS.get(p.relation, "")
+        head = f"{label}@{p.author} · {p.created_at:%Y-%m-%d} · {p.likes} likes, {p.reposts} reposts"
+        note = f"{p.note}\n\n" if p.note else ""
+        blocks.append(f"## {head}\n\n{note}{p.text.strip()}\n\n{p.url}")
+    return "\n\n".join(blocks)
+
+
+def _usernames(includes) -> dict[str, str]:
+    """Author id → username; an id X sends without one is left out, so `_post` falls back."""
+    return {str(_field(u, "id")): name for u in _field(includes, "users") or [] if (name := _field(u, "username"))}
 
 
 def search(
@@ -141,7 +278,7 @@ def search(
         "query": query,
         "max_results": _page_size(n, 10),
         "start_time": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "post_fields": ["created_at", "public_metrics", "author_id", "note_tweet"],
+        "post_fields": POST_FIELDS,
         "expansions": ["author_id"],
         "user_fields": ["username"],
     }
@@ -159,10 +296,7 @@ def _collect(pages, n: int) -> list[Post]:
     out: list[Post] = []
     for page in pages:
         includes = _field(page, "includes")
-        users = {
-            str(_field(u, "id")): _field(u, "username")
-            for u in (_field(includes, "users") or [])
-        }
+        users = _usernames(includes)
         for p in _field(page, "data") or []:
             out.append(_post(p, users))
             if len(out) >= n:
@@ -284,7 +418,7 @@ def list_posts(
     pages = _client().lists.get_posts(
         id=_resolve_list(name, handle),
         max_results=_page_size(n, 10),
-        post_fields=["created_at", "public_metrics", "author_id", "note_tweet"],
+        post_fields=POST_FIELDS,
         expansions=["author_id"],
         user_fields=["username"],
     )
@@ -305,7 +439,7 @@ def user_posts(handle: str, n: int = DEFAULT_MAX_RESULTS) -> list[Post]:
     pages = _client().users.get_posts(
         id=uid,
         max_results=_page_size(n, 5),
-        post_fields=["created_at", "public_metrics", "author_id", "note_tweet"],
+        post_fields=POST_FIELDS,
         expansions=["author_id"],
         user_fields=["username"],
     )

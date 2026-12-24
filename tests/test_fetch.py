@@ -1078,3 +1078,36 @@ def test_fetching_a_retracted_doi_says_so(monkeypatch, oa):
     _serve(monkeypatch, "<html><body><article>" + "<p>The paper itself, in many words, again and again.</p>" * 60 + "</article></body></html>")
     assert fetch.fetch("https://doi.org/10.1234/abc", fresh=True).warning == fetch.RETRACTED
     assert fetch.fetch("https://doi.org/10.1234/abc").warning == fetch.RETRACTED  # from the cache too
+
+
+_LONG = "".join(f"<p>Paragraph {i} of the post, long enough to be read as real content by the extractor.</p>" for i in range(30))
+
+
+def _article(head: str = "", after: str = "") -> str:
+    return f"<html><head><title>T</title>{head}</head><body><article><h1>T</h1>{_LONG}</article>{after}</body></html>"
+
+
+def _ld(value: str) -> str:
+    return f'<script type="application/ld+json">{{"@type":"NewsArticle","isAccessibleForFree":{value}}}</script>'
+
+
+def test_paid_article_warns(monkeypatch):
+    for value, warning in (("false", fetch.PAID), ('"False"', fetch.PAID), ("true", ""), ('"True"', "")):
+        _serve(monkeypatch, _article(_ld(value)))
+        assert fetch.fetch("https://x.org/p/paid?v=1", fresh=True).warning == warning
+    # a post that only talks about the flag isn't a paid one
+    _serve(monkeypatch, _article(after='<p>Set "isAccessibleForFree": false in your page.</p>'))
+    assert fetch.fetch("https://x.org/p/paid?v=1", fresh=True).warning == ""
+
+
+def test_short_paid_preview_says_paid_not_short(monkeypatch):
+    _serve(monkeypatch, f"<html><head>{_ld('false')}</head><body><article><p>This post is for paid subscribers only.</p></article></body></html>")
+    assert fetch.fetch("https://x.org/p/paid?v=2", fresh=True).warning == fetch.PAID
+
+
+def test_substack_comments_are_left_out():
+    comment = "<p>A reader disagrees with all of this, at some length, in a comment.</p>"
+    html = _article().replace("</article>", f'<div id="substack-comments">{comment}</div></article>')
+    assert "reader disagrees" in fetch._extract(html.replace("substack-comments", "x"), "https://blog.example.com/p/post")
+    text = fetch._extract(html, "https://blog.example.com/p/post")
+    assert "Paragraph 29" in text and "reader disagrees" not in text
