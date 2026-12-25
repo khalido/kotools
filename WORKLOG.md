@@ -2,6 +2,28 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-25 — X author names kept for 30 days
+
+- **Why:** lists, searches and timelines asked X to send the authors along, and paid $0.010 for each one on every read. KO asked whether a cache would save money, and whether the SDK has one. It doesn't.
+- **Measured** on X's balance: 10 posts cost $0.05; the same 10 posts with their authors, minutes later, cost $0.10 more. So ko no longer asks for authors with the posts, and looks up only names it doesn't have.
+- **`ko x ai`, first read with an empty cache:** $0.22 for 20 posts (11 authors, 6 looked up, the rest named in the posts). A repeat the same day is free at X either way, so the saving from the next day on is expected, not yet seen.
+- **30 days from when X gave the name,** not from last use, or someone read daily would never be checked again after changing handle. A name found in a post is dated by the post. Retweets name nobody, since their text can be years old. All 11 names found in posts matched X's own lookup.
+- **Saves are locked and re-read the file first.** `/ko-review` found that `ko ai` reading several links at once (tool calls run in threads) could crash a paid read or lose names: `write_atomic`'s temp file was named by process only. It now carries the thread too, for every caller.
+- **A failed name lookup fails the read.** Showing `@i` instead would hide it, and a retry the same day is free.
+- **Posts aren't cached:** of 27 posts read by link since mid-November, 2 were read on more than one day. Like counts would go stale, and deleted posts would stay.
+- **Short pages, left as is (KO):** X can send 18 of 20 posts asked for, and `_collect` then buys a whole second page (15 posts, $0.075) to show the last two. Stopping at the first page would save that but show fewer posts than asked.
+
+## 2026-12-25 — X authors: free when X says so, else looked up
+
+- **Why:** `ko x post` printed the handle in the link as the author, and X opens `x.com/<anyone>/status/<id>` whoever wrote the post. KO asked whether the author could come from the URL X returns, to save the lookup.
+- **X's response has no link to the post itself**, except when the post has its own photo or video: X then adds `x.com/<author>/status/<this id>/photo/1`. Only X can write that, because a post's id doesn't exist until it's posted. It matched the looked-up author on both posts that had one (of 10 read). @mentions carry ids too. Everyone else is looked up.
+- **Only on posts under 30 days old:** the handle is from when the post was made. A 2019 post still links `LovesNandos` where the account is now `lovesnandos`, so after a rename the old handle could be someone else's.
+- **A quoted post's link isn't used:** whoever quotes it can paste any handle.
+- **The price is about right:** X's `/2/usage/credits` balance fell $0.05 for six user lookups (list price $0.06; repeat reads the same day are free). The API spec's `username` expansion returns nothing.
+- **Paid flag** (`ko fetch`): the outermost `isAccessibleForFree` wins. Wired marks an article free with a paid part inside; MIT Technology Review marks only the part. Checked on 20 saved pages from 9 publishers.
+- **Tests** use a fake X client that returns only the fields asked for. 15 deliberate breakages of the code were all caught.
+- **Not done:** microdata paid flags; X's charge inside `ko ai`'s $1 budget, which counts model calls only.
+
 ## 2026-12-25 — Substack: paid previews and comments
 
 - **Why:** a paid Substack post came back as its preview (322 of 4,619 words) with no warning, so an agent could sum up the preview as the article. Free posts were already complete, custom domains included.
@@ -12,7 +34,7 @@ Newest first. Big picture only — git commits have the detail; candidate ideas 
 
 - **Why:** `ko fetch` on a post link returned X's "enable JavaScript" page. It now goes to the X API, so agents need no new command.
 - **It brings the quoted or replied-to post** (one level), because a quote-post often makes no sense without it. Each is billed.
-- **Cost:** X lists $0.005 a post and $0.010 a user, per thing returned (not checked against the Developer Console). So `ko x post` asks for no users where it can: names come from X's own @mentions, then the pasted link and the quoted post's link, unchecked. `ko fetch` pays for the lookup (`check_names`), because agents open links other people wrote and `x.com/<anyone>/status/<id>` opens whoever wrote the post.
+- **Cost:** see 2026-12-25, which replaced the first version (names from links, unchecked).
 - **Gemini review** found `ko fetch` passing only the id to `get`, which paid for the author; the test stubbed `get` and ignored its argument.
 - **`/ko-review`** then found the faked-author case, a missing key coming back as code `error` (and stopping a whole `ko ai` run), deleted parents dropped silently, and only X's old field names being read. All fixed. A missing X key is now a note to the agent, not an abort: `fetch_url` works without it for every other link.
 - **Not done:** long-form X Articles aren't expanded.

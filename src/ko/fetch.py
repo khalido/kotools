@@ -275,6 +275,11 @@ class Fetched:
     def detail(self) -> str:
         return " · ".join(b for b in (self.note, self.warning) if b)
 
+    @property
+    def paid_note(self) -> str:
+        """The note when the page itself cost money, for callers that don't print every note."""
+        return self.note if self.source in ("x", "exa") else ""
+
 
 RETRACTED = "RETRACTED: the journal has withdrawn this paper"
 
@@ -479,9 +484,25 @@ PAID = "paid article: this may be only the free preview"
 
 
 def _paid(html: str) -> str:
-    """The warning for a page its publisher marks as not free, else ""."""
-    scripts = re.findall(r"<script\b[^>]*ld\+json[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL)
-    return PAID if any(_PAID_RE.search(s) for s in scripts) else ""
+    """The warning for a page its publisher marks as not free, else "". The outermost flag wins: a
+    free article can hold a paid part (Wired), and some pages flag only the part (MIT Tech Review)."""
+
+    def flat(data) -> list[dict]:  # a list or an `@graph` is packaging, not a level
+        if isinstance(data, list):
+            return [n for item in data for n in flat(item)]
+        return [data, *flat(data.get("@graph"))] if isinstance(data, dict) else []
+
+    level = []
+    for script in re.findall(r"<script\b[^>]*ld\+json[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL):
+        try:
+            level += flat(json.loads(script, strict=False))
+        except (ValueError, RecursionError):  # not clean JSON (a CDATA wrapper, a stray comma): read the flag as text
+            level += [{"isAccessibleForFree": False}] if _PAID_RE.search(script) else []
+    while level:
+        if flags := [str(n["isAccessibleForFree"]).lower() for n in level if "isAccessibleForFree" in n]:
+            return PAID if any(f.endswith("false") for f in flags) else ""  # false, "False" or a schema.org/False link
+        level = [child for n in level for key, value in n.items() if key != "@graph" for child in flat(value)]
+    return ""
 
 
 def _warn_if_short(r: Fetched, resp: httpx.Response) -> Fetched:
@@ -976,19 +997,16 @@ def _fetch(
         # Token count is left to the CLI banner (_fetch_banner) so every source reports it
         # the same way — don't duplicate it in the note.
         return Fetched(text=text, source="yt", note=f"youtube transcript {vid}")
-    # X post links → the X API (~$0.015 a post): the site itself serves only an "enable
+    # X post links → the X API (up to $0.015 a post): the site itself serves only an "enable
     # JavaScript" page. A bare number isn't a link; --archive asks the archive, not X.
     if x_mod.post_id(url) and not url.strip().isdigit() and not (archive or archive_is):
         try:
-            # often a link someone else wrote, and its handle can name the wrong author
-            posts = x_mod.get(url, check_names=True)
-        except LookupError as e:
-            raise FetchError(str(e), "not_found") from None
+            posts = x_mod.get(url)
         except config.MissingKeyError as e:  # one link, not the whole tool: `ko ai` carries on
             raise FetchError(str(e), "config") from None
         except config.KoError as e:
             raise FetchError(e.msg, e.code) from None
-        note = f"x api · ~${x_mod.cost(posts):.3f}"
+        note = f"x api · ~${posts.cost:.3f}"
         return Fetched(text=x_mod.render(posts), source="x", note=note, title=f"@{posts[0].author} on X")
     if arxiv_id := _arxiv_id(url):
         # Try HTML/ar5iv/HF markdown first (fast, LaTeX-clean); if that fails or only returns a
@@ -1163,10 +1181,17 @@ def _fetch(
 
     text = _extract(resp.text, url)
     if md := _markdown_version(resp, text):
+        md.warning = _paid(resp.text)
         return md  # published as text, so short means short
     if not text:  # 200 but empty → a paywall, or a page that renders client-side
         return _rescue(url, date, dead=False, why="the live page had no extractable content")
     if _walled(text):  # 200 with a captcha (Bloomberg: "let us know you're not a robot")
         return _rescue(url, date, dead=False, why="the live page is a bot check")
+    if resp.url.host.removeprefix("www.") in ("x.com", "twitter.com") and "JavaScript is disabled" in text:
+        raise FetchError(
+            f"{url}: X shows this page only to a browser. `ko x user <handle>` reads a profile's posts, "
+            "`ko x list <url>` a list, `ko x search <query>` a search",
+            "blocked",
+        )
     page = Fetched(text=text, source="live", title=_html_title(resp.text), warning=_paid(resp.text))
     return _warn_if_short(page, resp)

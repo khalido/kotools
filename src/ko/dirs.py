@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 from pathlib import Path
 
 
@@ -46,6 +47,7 @@ def write_atomic(path: Path, text: str) -> None:
     """Write a file whole or not at all (tmp file, then rename), creating its folder, so a crash
     mid-write never leaves a half file that the next read takes for corrupt or empty."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # two processes may write one file
+    # two processes, or two of an agent's tool threads, may write one file
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)

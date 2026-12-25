@@ -61,7 +61,7 @@ Task notes are markdown and render in the app.
   `ko fetch <url>` on the two that matter. Don't pull full text for ten results.
 - **Reach for the specific tool.** `ko papers` beats `ko exa` for literature; `ko yt` beats
   `ko fetch` for a video you want transcribed.
-- **Money is real.** `ko x` bills per post read; Exa bills per search; LLM calls print their
+- **Money is real.** `ko x` and `ko fetch` of an X post link bill per post read; Exa bills per search; LLM calls print their
   cost to stderr. `ko billing` shows what's left — including the API key's own spend cap,
   which can be exhausted while the account still shows credit.
 

@@ -1100,6 +1100,69 @@ def test_paid_article_warns(monkeypatch):
     assert fetch.fetch("https://x.org/p/paid?v=1", fresh=True).warning == ""
 
 
+_real_browser = fetch._browser  # conftest turns it off inside tests
+
+
+def test_the_outermost_paid_flag_decides():
+    def page(*blocks):
+        return "".join(f'<script type="application/ld+json">{b}</script>' for b in blocks)
+
+    part = '"hasPart":{"isAccessibleForFree":"False"}'
+    assert fetch._paid(page(f'{{"isAccessibleForFree":true,{part}}}')) == ""  # Wired: free, with a paid part
+    assert fetch._paid(page(f'{{"isAccessibleForFree":false,{part}}}')) == fetch.PAID
+    assert fetch._paid(page(f"{{{part}}}")) == fetch.PAID  # MIT Technology Review: only the part is marked
+    assert fetch._paid(page('{"@graph":[{"@type":"WebSite"},{"isAccessibleForFree":"https://schema.org/False"}]}')) == fetch.PAID
+    # a list or an @graph isn't a level: the free WebPage doesn't hide the paid article beside it
+    assert fetch._paid(page('{"isAccessibleForFree":true}', '{"@graph":[{"isAccessibleForFree":false}]}')) == fetch.PAID
+    for messy in ("<![CDATA[{}]]>", "<!-- {} -->", "{};", "[{},]"):
+        assert fetch._paid(page(messy.replace("{}", '{"isAccessibleForFree":false}'))) == fetch.PAID
+        assert fetch._paid(page(messy.replace("{}", '{"isAccessibleForFree":true}'))) == ""
+    assert fetch._paid(page("[" * 200_000)) == ""
+    assert fetch._paid(page("not json", '{"@type":"NewsArticle"}')) == ""
+
+
+def test_paid_warning_reaches_the_other_routes(monkeypatch):
+    html = _article(_ld("false"))
+    monkeypatch.setattr(fetch, "_ab", lambda *a, **kw: {"result": html})
+    assert _real_browser("https://x.org/p/paid").warning == fetch.PAID
+
+    def wayback(url, **kw):
+        found = {"archived_snapshots": {"closest": {"status": "200", "timestamp": "20260101"}}}
+        kind = {"json": found} if "available" in url else {"html": html}
+        return httpx.Response(200, **kind, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(fetch.httpx, "get", wayback)
+    assert fetch._wayback("https://x.org/p/paid").warning == fetch.PAID
+
+    _serve(monkeypatch, html)
+    monkeypatch.setattr(fetch, "_markdown_version", lambda *a: fetch.Fetched("# Post", "live"))
+    assert fetch._fetch("https://x.org/p/paid").warning == fetch.PAID
+
+
+def test_an_x_page_that_needs_a_browser_names_the_command(monkeypatch):
+    notice = "We’ve detected that JavaScript is disabled in this browser. Please enable JavaScript to continue using x.com."
+    monkeypatch.setattr(fetch, "_rescue", lambda *a, **k: pytest.fail("paid to rescue an X page"))
+    monkeypatch.setattr(fetch.httpx, "get", lambda url, **kw: httpx.Response(
+        200, html=f"<html><body><article><p>{notice}</p></article></body></html>", request=httpx.Request("GET", url)))
+    with pytest.raises(fetch.FetchError, match="ko x user") as e:
+        fetch._fetch("https://x.com/OpenAI")
+    assert e.value.code == "blocked"
+    assert "JavaScript is disabled" in fetch._fetch("https://blog.example.com/js").text  # a page about it is a page
+
+
+def test_one_failed_url_reports_and_logs_its_own_reason(monkeypatch):
+    from ko import logs
+
+    logged = {}
+    monkeypatch.setattr(logs, "add", lambda **kw: logged.update(kw))
+    monkeypatch.setattr(fetch, "fetch", _fake_fetch())
+    r = runner.invoke(app, ["fetch", "http://dead", "--json"])
+    reason = json.loads(r.stdout)[0]["error"]
+    assert json.loads(r.stderr)["error"] == reason == logged["error_msg"]
+    runner.invoke(app, ["fetch", "http://dead", "http://gone"])
+    assert logged["fetch_errors"] == "error: http://dead | error: http://gone"
+
+
 def test_short_paid_preview_says_paid_not_short(monkeypatch):
     _serve(monkeypatch, f"<html><head>{_ld('false')}</head><body><article><p>This post is for paid subscribers only.</p></article></body></html>")
     assert fetch.fetch("https://x.org/p/paid?v=2", fresh=True).warning == fetch.PAID

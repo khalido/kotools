@@ -11,6 +11,7 @@ timeout) shouldn't abort a whole run; the model just routes to another source.
 
 from __future__ import annotations
 
+import sys
 from typing import Literal
 
 from pydantic_ai.toolsets import FunctionToolset
@@ -130,13 +131,15 @@ def exa_get(urls: list[str]) -> dict[str, str]:
 @web.tool_plain
 def fetch_url(url: str) -> str:
     """Fetch any URL as clean markdown (articles, PDFs, arxiv, Wayback fallback). Read a page found via search.
-    An X post link returns the post and what it quotes or replies to; each costs about 1.5 cents.
+    An X post link returns the post and what it quotes or replies to; each costs up to 1.5 cents.
     Substack reader comments are left out. A paid article ends with a note that it may be only the preview.
     A big scan isn't read: over the OCR spend limit, the result says what it would cost, for you to report."""
 
     def read() -> str:
         try:
             r = fetch_mod.fetch(url, save=False)
+            if r.paid_note:  # not in the run's $ budget, which counts model calls
+                print(f"[{url}: {r.paid_note}]", file=sys.stderr)
             return f"{r.text}\n\n[{r.warning}]" if r.warning else r.text
         except doc_mod.SpendLimit as e:
             return f"Not read: {e.facts} That spend needs KO's OK; say so in your answer."

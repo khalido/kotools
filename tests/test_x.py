@@ -1,6 +1,8 @@
 """Tests for ko.x — pure logic; live test needs a token AND KO_LIVE_TESTS=1 (reads are paid)."""
 
+import json
 import os
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -90,10 +92,8 @@ def test_parse_handle():
     assert x._parse_handle("twitter.com/bcherny") == "bcherny"
 
 
-def test_my_lists_handles_dict_items(monkeypatch, tmp_path):
+def test_my_lists_handles_dict_items(monkeypatch):
     # regression: the XDK returns owned/followed list items as plain dicts, not objects
-    cache = tmp_path / "x_cache.json"
-    monkeypatch.setattr(x, "CACHE_FILE", cache)
     monkeypatch.setattr(x, "_user_id", lambda h: "42")
     page = SimpleNamespace(
         data=[{"id": "204975651", "name": "AI", "description": "ml", "member_count": 120}]
@@ -109,26 +109,9 @@ def test_my_lists_handles_dict_items(monkeypatch, tmp_path):
     assert [(lst.id, lst.name, lst.member_count) for lst in lists] == [("204975651", "AI", 120)]
 
 
-def test_collect_caps_at_n():
-    page = SimpleNamespace(
-        includes=SimpleNamespace(users=[SimpleNamespace(id=1, username="a")]),
-        data=[
-            SimpleNamespace(
-                id=i, text=f"t{i}", author_id=1, created_at=None, public_metrics=None
-            )
-            for i in range(5)
-        ],
-    )
-    out = x._collect([page, page], n=3)
-    assert len(out) == 3
-    assert out[0].author == "a"
-
-
-def test_user_id_maps_400_to_clean_error(monkeypatch, tmp_path):
+def test_user_id_maps_400_to_clean_error(monkeypatch):
     """A 400/404 from the XDK should raise a clean 'no X user @...' RuntimeError, not leak the raw HTTPError."""
     import requests
-
-    monkeypatch.setattr(x, "CACHE_FILE", tmp_path / "x_cache.json")
 
     def fake_get_by_username(**kw):
         resp = requests.models.Response()
@@ -143,11 +126,9 @@ def test_user_id_maps_400_to_clean_error(monkeypatch, tmp_path):
         x._user_id("bogus")
 
 
-def test_user_id_maps_404_to_clean_error(monkeypatch, tmp_path):
+def test_user_id_maps_404_to_clean_error(monkeypatch):
     """404 from the XDK should also map to the clean 'no X user' message."""
     import requests
-
-    monkeypatch.setattr(x, "CACHE_FILE", tmp_path / "x_cache.json")
 
     def fake_get_by_username(**kw):
         resp = requests.models.Response()
@@ -162,11 +143,9 @@ def test_user_id_maps_404_to_clean_error(monkeypatch, tmp_path):
         x._user_id("nobody")
 
 
-def test_user_id_other_status_not_mislabeled(monkeypatch, tmp_path):
+def test_user_id_other_status_not_mislabeled(monkeypatch):
     """A 429/401 should not be mislabeled as 'no X user'; it wraps the raw error."""
     import requests
-
-    monkeypatch.setattr(x, "CACHE_FILE", tmp_path / "x_cache.json")
 
     def fake_get_by_username(**kw):
         resp = requests.models.Response()
@@ -183,10 +162,9 @@ def test_user_id_other_status_not_mislabeled(monkeypatch, tmp_path):
     assert "429" in str(exc_info.value)
 
 
-def test_my_lists_sorted_biggest_first(monkeypatch, tmp_path):
+def test_my_lists_sorted_biggest_first(monkeypatch):
     """my_lists() returns lists alpha-sorted; the CLI re-sorts by member_count. Verify the
     sort happens before the JSON path, not only in the text path."""
-    monkeypatch.setattr(x, "CACHE_FILE", tmp_path / "x_cache.json")
     monkeypatch.setattr(x, "_user_id", lambda h: "42")
     page = SimpleNamespace(
         data=[
@@ -228,12 +206,14 @@ def test_every_call_fits_the_installed_sdk(monkeypatch):
 
     real = Client(bearer_token="x")
     bound = []
+    post = {"id": "1", "text": "t", "author_id": "a"}
+    answers = {"get_by_id": {"data": post}, "get_by_ids": {}}
 
     def check(method):
-        def call(**kwargs):
-            inspect.signature(method).bind(**kwargs)
+        def call(*args, **kwargs):
+            inspect.signature(method).bind(*args, **kwargs)
             bound.append(method.__name__)
-            return []
+            return answers.get(method.__name__, [])
 
         return call
 
@@ -241,9 +221,9 @@ def test_every_call_fits_the_installed_sdk(monkeypatch):
         x,
         "_client",
         lambda: SimpleNamespace(
-            posts=SimpleNamespace(search_recent=check(real.posts.search_recent), search_all=check(real.posts.search_all)),
+            posts=SimpleNamespace(search_recent=check(real.posts.search_recent), search_all=check(real.posts.search_all), get_by_id=check(real.posts.get_by_id)),
             lists=SimpleNamespace(get_posts=check(real.lists.get_posts)),
-            users=SimpleNamespace(get_posts=check(real.users.get_posts)),
+            users=SimpleNamespace(get_posts=check(real.users.get_posts), get_by_ids=check(real.users.get_by_ids)),
         ),
     )
     monkeypatch.setattr(x, "_resolve_list", lambda name, handle: "1")
@@ -252,12 +232,11 @@ def test_every_call_fits_the_installed_sdk(monkeypatch):
     x.search("q", days=30)
     x.list_posts("ai", handle="me")
     x.user_posts("jack")
-    assert bound == ["search_recent", "search_all", "get_posts", "get_posts"]
+    x.get("1")
+    assert bound == ["search_recent", "search_all", "get_posts", "get_posts", "get_by_id", "get_by_ids"]
 
 
 def test_note_tweet_full_text_and_cli_search_flags(monkeypatch):
-    from datetime import UTC, datetime
-
     from typer.testing import CliRunner
 
     from ko.cli import app
@@ -279,14 +258,19 @@ def test_note_tweet_full_text_and_cli_search_flags(monkeypatch):
 
     def fake_search(q, n=10, days=7, top=False):
         seen["q"] = q
-        return [x.Post("99", "Full long post " * 25, "alice", datetime(2026, 12, 1, tzinfo=UTC), 5, 1)]
+        return x.Posts([x.Post("99", "Full long post " * 25, "alice", datetime(2026, 12, 1, tzinfo=UTC), 5, 1)], read=1)
 
     monkeypatch.setattr(x, "search", fake_search)
     r = CliRunner().invoke(app, ["x", "search", "claude", "code", "--no-rt", "--long"])
     assert r.exit_code == 0, r.output
     assert seen["q"] == "claude code -is:retweet"
     assert len(r.stdout) > 350
-    assert "[x · 1 post(s) read" in r.stderr
+    assert "[x · 1 post(s) · ~$0.005]" in r.stderr
+
+
+def test_a_post_link_survives_the_punctuation_around_it() -> None:
+    for tail in (".", ",", ")", "?s=20", "/photo/1", "#m"):
+        assert x.post_id(f"https://x.com/a/status/7{tail}") == "7"
 
 
 def test_post_id_takes_links_and_ids_only() -> None:
@@ -297,73 +281,68 @@ def test_post_id_takes_links_and_ids_only() -> None:
         assert x.post_id(other) is None
 
 
-def _reply(data, **includes):
-    return SimpleNamespace(get_by_id=lambda pid, **kw: {"data": data, "includes": includes, "errors": [{"detail": "gone"}]})
+class FakeX:
+    """X's API as ko uses it: only the fields and context posts that were asked for, no `expansions`
+    on a page of posts (X would bill every author), and a record of every author looked up."""
+
+    def __init__(self, *posts: dict, errors: list | None = None, new_names: bool = False):
+        self.stored = {p["id"]: p for p in posts}
+        self.errors, self.new_names, self.looked_up = errors or [], new_names, []
+        self.posts = self.users = self.lists = self
+        self.handles: dict[str, str] = {}  # id → its handle now, else user_<id>
+
+    def _sent(self, post: dict, fields: list[str]) -> dict:
+        sent = {k: v for k, v in post.items() if k in ("id", "text", *fields)}
+        new = {"note_tweet": "note_post", "referenced_tweets": "referenced_posts"} if self.new_names else {}
+        return {new.get(k, k): v for k, v in sent.items()}
+
+    def get_by_id(self, id, post_fields=(), expansions=()):
+        main = self.stored.get(id)
+        if not main:
+            return {"errors": self.errors}
+        refs = [r["id"] for r in main.get("referenced_tweets", []) if "referenced_tweets.id" in expansions]
+        others = [self._sent(self.stored[i], post_fields) for i in refs if i in self.stored]
+        includes = {"posts" if self.new_names else "tweets": others}
+        return {"data": self._sent(main, post_fields), "includes": includes, "errors": self.errors}
+
+    def get_by_ids(self, ids):
+        assert len(ids) <= 100, "X takes 100 ids a request"
+        self.looked_up += ids
+        return {"data": [{"id": i, "username": self.handles.get(i, f"user_{i}")} for i in ids if i != "gone"]}
+
+    def _page(self, post_fields):
+        yield {"data": [self._sent(p, post_fields) for p in self.stored.values()]}
+
+    def search_recent(self, query, max_results, start_time, sort_order, post_fields):
+        return self._page(post_fields)
+
+    def get_posts(self, id, max_results, post_fields):
+        return self._page(post_fields)
 
 
+@pytest.fixture
+def fake_x(monkeypatch):
+    def install(*posts, **kw) -> FakeX:
+        fake = FakeX(*posts, **kw)
+        monkeypatch.setattr(x, "_client", lambda: fake)
+        return fake
+
+    return install
+
+
+def _own_photo(handle: str, pid: str) -> dict:
+    return {"urls": [{"url": "https://t.co/p", "expanded_url": f"https://x.com/{handle}/status/{pid}/photo/1"}]}
+
+
+RECENT = (datetime.now(UTC) - timedelta(days=1)).isoformat()
 MAIN = {
     "id": "1", "author_id": "a", "text": "short https://t.co/q",
-    "note_tweet": {"text": "the long text https://t.co/q"},
+    "created_at": RECENT, "public_metrics": {"like_count": 4, "repost_count": 3},
+    "note_tweet": {"text": "the long text, R&amp;D https://t.co/q"},
     "entities": {"urls": [{"url": "https://t.co/q", "expanded_url": "https://twitter.com/bob/status/2"}]},
     "referenced_tweets": [{"id": "2", "type": "quoted"}],
 }
-QUOTED = {"id": "2", "author_id": "b", "text": "original"}
-
-
-def _api(monkeypatch, main, quoted, asked: list):
-    def get_by_ids(ids):
-        asked.append(ids)
-        return {"data": [{"id": i, "username": f"user_{i}"} for i in ids]}
-
-    posts_api = _reply(main, posts=[quoted])
-    client = SimpleNamespace(posts=posts_api, users=SimpleNamespace(get_by_ids=get_by_ids))
-    monkeypatch.setattr(x, "_client", lambda: client)
-
-
-def test_get_takes_both_names_from_links_and_reads_no_users(monkeypatch) -> None:
-    asked: list = []
-    _api(monkeypatch, MAIN, QUOTED, asked)
-    got = x.get("https://x.com/alice/status/1")
-    assert [(p.author, p.relation) for p in got] == [("alice", ""), ("bob", "quoted")]
-    assert got[0].text == "the long text https://twitter.com/bob/status/2"  # t.co expanded
-    assert asked == [] and x.cost(got) == pytest.approx(0.01)
-    assert "## Quotes @bob" in x.render(got)
-
-
-def test_get_looks_up_only_the_names_no_link_gives(monkeypatch) -> None:
-    asked: list = []
-    _api(monkeypatch, MAIN, QUOTED, asked)
-    got = x.get("1")  # a bare id has no handle
-    assert asked == [["a"]] and [p.author for p in got] == ["user_a", "bob"]
-    assert x.cost(got) == pytest.approx(0.02)
-
-
-def test_a_reply_takes_the_parent_name_from_the_mention(monkeypatch) -> None:
-    main = {"id": "3", "author_id": "a", "text": "@bob yes",
-            "entities": {"mentions": [{"id": "b", "username": "bob"}]},
-            "referenced_tweets": [{"id": "2", "type": "replied_to"}]}
-    asked: list = []
-    _api(monkeypatch, main, QUOTED, asked)
-    assert [p.author for p in x.get("x.com/alice/status/3")] == ["alice", "bob"] and asked == []
-
-
-def test_get_says_when_x_has_no_such_post(monkeypatch) -> None:
-    monkeypatch.setattr(x, "_client", lambda: SimpleNamespace(posts=_reply(None)))
-    with pytest.raises(LookupError, match="gone"):
-        x.get("1")
-
-
-def test_fetch_reads_a_post_link_through_the_api(monkeypatch) -> None:
-    from datetime import UTC, datetime
-
-    from ko import fetch
-
-    post = x.Post("1", "hello", "alice", datetime(2026, 12, 20, tzinfo=UTC), 1, 0)
-    asked = []
-    monkeypatch.setattr(x, "get", lambda ref, **kw: asked.append((ref, kw)) or [post])
-    r = fetch._fetch("x.com/alice/status/1")
-    assert asked == [("x.com/alice/status/1", {"check_names": True})]
-    assert r.source == "x" and "hello" in r.text and "$0.015" in r.note  # one post, its author looked up
+QUOTED = {"id": "2", "author_id": "b", "text": "original", "created_at": RECENT}
 
 
 def test_post_links_in_their_odd_forms() -> None:
@@ -386,6 +365,7 @@ def test_bare_post_link_after_x_reads_the_post() -> None:
 
     assert _route(["x", "https://x.com/a/status/1"])[:2] == ["x", "post"]
     assert _route(["x", "ai"])[:2] == ["x", "list"]
+    assert _route(["x", "204975651"])[:2] == ["x", "list"]  # bare digits are a list id
 
 
 def test_reposts_count_under_either_name() -> None:
@@ -394,52 +374,8 @@ def test_reposts_count_under_either_name() -> None:
 
 
 def test_an_author_without_a_username_still_links() -> None:
-    users = x._usernames({"users": [{"id": "5"}]})
+    users = x._usernames([{"id": "5"}])
     assert x._post({"id": "1", "author_id": "5"}, users).url == "https://x.com/i/status/1"
-
-
-def test_x_post_command_reports_a_missing_post_cleanly(monkeypatch) -> None:
-    from typer.testing import CliRunner
-
-    from ko.cli import app
-
-    def gone(ref):
-        raise LookupError("X returned no post 1")
-
-    monkeypatch.setattr(x, "get", gone)
-    r = CliRunner().invoke(app, ["x", "post", "1", "--json"])
-    assert r.exit_code == 1 and "X returned no post" in r.output and isinstance(r.exception, SystemExit)
-
-
-def test_check_names_ignores_the_handles_in_links(monkeypatch) -> None:
-    asked: list = []
-    _api(monkeypatch, MAIN, QUOTED, asked)
-    got = x.get("https://x.com/OpenAI/status/1", check_names=True)
-    assert asked == [["a", "b"]] and [p.author for p in got] == ["user_a", "user_b"]
-    assert x.cost(got) == pytest.approx(0.03)
-
-
-def test_a_name_x_sent_beats_the_link(monkeypatch) -> None:
-    main = {"id": "3", "author_id": "a", "text": "hi", "entities": {"mentions": [{"id": "a", "username": "alice"}]}}
-    asked: list = []
-    _api(monkeypatch, main, QUOTED, asked)
-    assert x.get("https://x.com/OpenAI/status/3")[0].author == "alice" and asked == []
-
-
-def test_a_parent_x_does_not_return_is_named(monkeypatch) -> None:
-    main = {"id": "3", "author_id": "a", "text": "yes", "referenced_tweets": [{"id": "9", "type": "replied_to"}]}
-    reply = {"data": main, "errors": [{"resource_id": "9", "detail": "Not authorized"}]}
-    monkeypatch.setattr(x, "_client", lambda: SimpleNamespace(posts=SimpleNamespace(get_by_id=lambda pid, **kw: reply)))
-    got = x.get("https://x.com/alice/status/3")
-    assert len(got) == 1 and "Replies to post 9" in got[0].note and "Not authorized" in x.render(got)
-
-
-def test_get_reads_the_new_field_names_too(monkeypatch) -> None:
-    new = {"note_tweet": "note_post", "referenced_tweets": "referenced_posts"}
-    asked: list = []
-    _api(monkeypatch, {new.get(k, k): v for k, v in MAIN.items()}, QUOTED, asked)
-    got = x.get("https://x.com/alice/status/1")
-    assert got[0].text.startswith("the long text") and [p.relation for p in got] == ["", "quoted"]
 
 
 def test_fetch_turns_x_errors_into_codes_and_archive_skips_x(monkeypatch) -> None:
@@ -453,7 +389,7 @@ def test_fetch_turns_x_errors_into_codes_and_archive_skips_x(monkeypatch) -> Non
 
     for error, code in (
         (config.MissingKeyError("X_BEARER_TOKEN is not set."), "config"),
-        (LookupError("gone"), "not_found"),
+        (config.KoError("X returned no post 1", "not_found"), "not_found"),
         (config.KoError("X API error 503", "upstream"), "upstream"),
     ):
         fails(error)
@@ -466,4 +402,284 @@ def test_fetch_turns_x_errors_into_codes_and_archive_skips_x(monkeypatch) -> Non
     fails(AssertionError("asked X"))
     archived = fetch.Fetched(text="saved copy", source="wayback")
     monkeypatch.setattr(fetch, "_wayback", lambda *a, **kw: archived)
+    monkeypatch.setattr(fetch, "_archive_is", lambda url: archived)
     assert fetch._fetch("https://x.com/a/status/1", archive=True).text == "saved copy"
+    assert fetch._fetch("https://x.com/a/status/1", archive_is=True).text == "saved copy"
+
+
+def test_get_never_takes_a_name_from_a_link_someone_wrote(fake_x) -> None:
+    """X opens x.com/<anyone>/status/<id>, so neither the caller's link nor the quote's names the author."""
+    fake = fake_x(MAIN, QUOTED)
+    got = x.get("https://x.com/OpenAI/status/1")
+    assert [(p.author, p.relation) for p in got] == [("user_a", ""), ("user_b", "quoted")]
+    assert fake.looked_up == ["a", "b"] and got.cost == pytest.approx(0.03)
+    assert got[0].text == "the long text, R&D https://twitter.com/bob/status/2"  # entity decoded, t.co expanded
+    assert (got[0].likes, got[0].reposts, got[0].created_at.isoformat()) == (4, 3, RECENT)
+    assert "## Quotes @user_b" in x.render(got)
+
+
+def test_a_posts_own_photo_names_its_author_for_free(fake_x) -> None:
+    fake = fake_x(MAIN | {"entities": _own_photo("alice", "1")}, QUOTED | {"entities": _own_photo("bob", "2")})
+    got = x.get("1")
+    assert [p.author for p in got] == ["alice", "bob"]
+    assert fake.looked_up == [] and got.cost == pytest.approx(0.01)
+
+
+def test_an_old_posts_handle_may_have_changed_so_it_is_looked_up(fake_x) -> None:
+    fake = fake_x(QUOTED | {"entities": _own_photo("old_handle", "2"), "created_at": "2019-12-31T00:00:00Z"})
+    assert x.get("2")[0].author == "user_b" and fake.looked_up == ["b"]
+
+
+def test_another_posts_photo_names_nobody(fake_x) -> None:
+    fake = fake_x(MAIN | {"entities": _own_photo("OpenAI", "2")}, QUOTED)  # a link to post 2, inside post 1
+    assert [p.author for p in x.get("1")] == ["user_a", "user_b"] and fake.looked_up == ["a", "b"]
+
+
+def test_a_reply_takes_the_parent_name_from_the_mention(fake_x) -> None:
+    fake = fake_x({"id": "3", "author_id": "a", "text": "@bob yes", "created_at": RECENT,
+                   "entities": {"mentions": [{"id": "b", "username": "bob"}]},
+                   "referenced_tweets": [{"id": "2", "type": "replied_to"}]}, QUOTED)
+    got = x.get("3")
+    assert [p.author for p in got] == ["user_a", "bob"]
+    assert fake.looked_up == ["a"] and got.cost == pytest.approx(0.02)
+
+
+def test_one_author_is_looked_up_and_billed_once(fake_x) -> None:
+    fake = fake_x(MAIN, QUOTED | {"author_id": "a"})
+    assert x.get("1").cost == pytest.approx(0.02) and fake.looked_up == ["a"]
+
+
+def test_get_reads_the_new_field_names_too(fake_x) -> None:
+    fake_x(MAIN, QUOTED, new_names=True)
+    got = x.get("1")
+    assert got[0].text.startswith("the long text") and [p.relation for p in got] == ["", "quoted"]
+
+
+def test_a_missing_post_is_not_found_with_xs_reason(fake_x) -> None:
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    fake_x(errors=[{"detail": None}, {"detail": "gone"}])
+    r = CliRunner().invoke(app, ["x", "post", "1", "--json"])
+    assert r.exit_code == 1
+    assert json.loads(r.stderr) == {"error": "X returned no post 1: gone", "code": "not_found"}
+
+
+def test_a_parent_x_does_not_return_is_named(fake_x) -> None:
+    main = {"id": "3", "author_id": "a", "text": "yes", "referenced_tweets": [{"id": "9", "type": "replied_to"}]}
+    fake_x(main, errors=[{"resource_id": "9", "detail": "Not authorized"}])
+    got = x.get("3")
+    assert len(got) == 1 and "Replies to post 9" in got[0].note and "Not authorized" in x.render(got)
+
+
+def test_x_post_command_prints_the_post_and_what_it_cost(fake_x) -> None:
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    fake_x(MAIN, QUOTED)
+    r = CliRunner().invoke(app, ["x", "post", "https://x.com/a/status/1"])
+    assert f"@user_a  {RECENT[:10]}  4♥ 3rt" in r.stdout and "quoted: @user_b" in r.stdout
+    assert "[x · 2 post(s) · ~$0.030]" in r.stderr
+    rows = json.loads(CliRunner().invoke(app, ["x", "post", "1", "--json"]).stdout)
+    assert [row["url"] for row in rows] == ["https://x.com/user_a/status/1", "https://x.com/user_b/status/2"]
+
+
+def test_fetch_reads_a_post_link_and_says_what_it_cost(fake_x) -> None:
+    from ko import fetch
+
+    fake_x(MAIN, QUOTED)
+    r = fetch._fetch("x.com/OpenAI/status/1")
+    assert r.source == "x" and "the long text" in r.text and r.title == "@user_a on X"
+    assert r.paid_note == "x api · ~$0.030"  # what `ko sum`, `ko nb add` and agents print
+
+
+def test_cost_counts_posts_x_returned_but_only_the_authors_shown(fake_x) -> None:
+    def page(ids):
+        return {"data": [{"id": str(i), "author_id": str(i % 5)} for i in ids]}
+
+    fake = fake_x()
+    got = x._collect(iter([page(range(10))]), n=3)
+    assert [p.author for p in got] == ["user_0", "user_1", "user_2"] and fake.looked_up == ["0", "1", "2"]
+    assert got.cost == pytest.approx(10 * 0.005 + 3 * 0.010)
+    two_pages = x._collect(iter([page(range(10)), page(range(10, 20))]), n=15)
+    assert len(two_pages) == 15 and two_pages.cost == pytest.approx(20 * 0.005 + 2 * 0.010)  # 3 were known
+    assert x._collect([{"data": None}], n=5).cost == 0
+
+
+# --- the author cache ---
+
+READS = (lambda: x.list_posts("9"), lambda: x.search("q"), lambda: x.user_posts("jack"), lambda: x.get("1"))
+
+
+def _days_ago(n: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=n)).isoformat()
+
+
+def _write_cache(data: dict) -> None:
+    x.CACHE_FILE.write_text(json.dumps(data))
+
+
+def _save_name(uid: str, name: str, days_ago: int) -> None:
+    _write_cache({"users": {"jack": "12"}, "names": {uid: [name, _days_ago(days_ago)[:10]]}})
+
+
+def test_an_author_is_paid_for_once_whichever_command_reads_them(fake_x) -> None:
+    fake = fake_x({"id": "1", "author_id": "a", "text": "hi", "created_at": RECENT})
+    _write_cache({"users": {"jack": "12"}, "lists": {"ko": {"ai": "7"}}})
+    assert x.list_posts("9").cost == pytest.approx(0.015)
+    for read in READS:
+        got = read()
+        assert got[0].author == "user_a" and got.cost == pytest.approx(0.005)
+    assert fake.looked_up == ["a"]
+    assert x._cache()["users"] == {"jack": "12"} and x._cache()["lists"] == {"ko": {"ai": "7"}}
+
+
+def test_each_command_pays_for_an_author_it_has_not_seen(fake_x) -> None:
+    for read in READS:
+        _write_cache({"users": {"jack": "12"}})
+        fake = fake_x({"id": "1", "author_id": "a", "text": "hi", "created_at": RECENT})
+        assert read().cost == pytest.approx(0.015) and fake.looked_up == ["a"]
+
+
+def test_a_name_lasts_30_days_however_often_it_is_used(fake_x) -> None:
+    fake = fake_x({"id": "1", "author_id": "a", "text": "hi", "created_at": RECENT})
+    fake.handles["a"] = "new_name"
+    _save_name("a", "old_name", 29)
+    before = x.CACHE_FILE.read_text()
+    assert x.search("q")[0].author == "old_name"
+    assert x.CACHE_FILE.read_text() == before  # reading it didn't restart its 30 days
+    _save_name("a", "old_name", 31)
+    expired = {"a": x._cache()["names"]["a"], "z": ["zed", _days_ago(31)[:10]]}
+    _write_cache({"names": expired})  # z isn't read again, and still leaves the file
+    assert x.search("q")[0].author == "new_name" and fake.looked_up == ["a"]
+    assert x._cache()["names"] == {"a": ["new_name", _days_ago(0)[:10]]}
+
+
+def test_a_name_from_a_post_is_as_old_as_the_post(fake_x) -> None:
+    fake_x({"id": "1", "author_id": "a", "text": "pic", "created_at": _days_ago(20), "entities": _own_photo("alice", "1")})
+    assert x.get("1").cost == pytest.approx(0.005)
+    assert x._cache()["names"] == {"a": ["alice", _days_ago(20)[:10]]}  # so it lasts 10 more days, not 30
+
+
+def test_the_newer_name_wins(fake_x) -> None:
+    for saved, name in ((5, "alice_new"), (0, "alice_old")):
+        _save_name("a", "alice_old", saved)
+        fake_x({"id": "1", "author_id": "a", "text": "pic", "created_at": _days_ago(1), "entities": _own_photo("alice_new", "1")})
+        assert x.get("1")[0].author == name
+
+
+def test_a_retweet_names_nobody_because_its_text_may_be_years_old(fake_x) -> None:
+    fake = fake_x({"id": "1", "author_id": "a", "text": "RT @old_bob: hi", "created_at": RECENT,
+                   "entities": {"mentions": [{"id": "b", "username": "old_bob"}]}})
+    x.search("q")
+    assert set(x._cache()["names"]) == {"a"} and fake.looked_up == ["a"]
+
+
+def test_an_author_x_does_not_return_is_not_billed_or_saved(fake_x) -> None:
+    fake_x({"id": "1", "author_id": "gone", "text": "hi", "created_at": RECENT})
+    got = x.search("q")
+    assert got[0].url == "https://x.com/i/status/1" and got.cost == pytest.approx(0.005)
+    assert x._cache() == {}
+
+
+def test_more_than_100_new_authors_are_looked_up_in_batches(fake_x) -> None:
+    fake = fake_x(*[{"id": str(i), "author_id": f"a{i}", "text": "hi", "created_at": RECENT} for i in range(150)])
+    assert x.search("q", n=150).cost == pytest.approx(150 * 0.015)
+    assert len(fake.looked_up) == len(x._cache()["names"]) == 150
+
+
+def test_names_another_ko_saved_during_the_lookup_are_kept(fake_x) -> None:
+    fake = fake_x({"id": "1", "author_id": "a", "text": "hi", "created_at": RECENT})
+    look_up = fake.get_by_ids
+
+    def slow(ids):
+        _save_name("z", "zed", 0)
+        return look_up(ids)
+
+    fake.get_by_ids = slow
+    x.search("q")
+    assert set(x._cache()["names"]) == {"a", "z"} and x._cache()["users"] == {"jack": "12"}
+
+
+def test_every_x_call_reports_refusals_and_dead_networks_the_same_way(monkeypatch) -> None:
+    import requests
+
+    from ko.config import KoError
+
+    refused = requests.models.Response()
+    refused.status_code = 503
+
+    class Fails:
+        def __init__(self, error):
+            self.error, self.posts, self.users, self.lists = error, self, self, self
+
+        def __getattr__(self, name):
+            def call(*a, **kw):
+                raise self.error
+            return call
+
+    monkeypatch.setattr(x, "_user_id", lambda handle: "1")
+    calls = (lambda: x.get("1"), lambda: x.search("q"), lambda: x.list_posts("9"), lambda: x.user_posts("jack"), x.my_lists)
+    for error, code in (
+        (requests.exceptions.HTTPError(response=refused), "upstream"),
+        (requests.exceptions.ReadTimeout("slow"), "network"),
+    ):
+        monkeypatch.setattr(x, "_client", lambda error=error: Fails(error))
+        for call in calls:
+            with pytest.raises(KoError) as e:
+                call()
+            assert e.value.code == code
+
+
+def test_the_client_has_a_timeout(monkeypatch) -> None:
+    monkeypatch.setenv("X_BEARER_TOKEN", "t")
+    x._client.cache_clear()
+    assert x._client().timeout == 30
+    x._client.cache_clear()
+
+
+def test_links_read_at_once_all_work_and_all_names_are_kept(fake_x) -> None:
+    """`ko ai` runs a turn's tool calls in threads."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    fake_x(*[{"id": str(i), "author_id": f"a{i}", "text": "hi", "created_at": RECENT} for i in range(60)])
+    with ThreadPoolExecutor(12) as pool:
+        got = list(pool.map(lambda i: x.get(str(i))[0].author, range(60)))
+    assert got == [f"user_a{i}" for i in range(60)] and len(x._cache()["names"]) == 60
+
+
+def test_names_paid_for_before_a_failed_batch_are_kept(fake_x) -> None:
+    import requests
+
+    from ko.config import KoError
+
+    fake = fake_x(*[{"id": str(i), "author_id": f"a{i}", "text": "hi", "created_at": RECENT} for i in range(150)])
+    look_up = fake.get_by_ids
+
+    def second_fails(ids):
+        if fake.looked_up:
+            raise requests.exceptions.ReadTimeout("slow")
+        return look_up(ids)
+
+    fake.get_by_ids = second_fails
+    with pytest.raises(KoError):
+        x.search("q", n=150)
+    assert len(x._cache()["names"]) == 100
+
+
+def test_a_handle_lookup_keeps_what_another_ko_saved_meanwhile(fake_x) -> None:
+    fake = fake_x()
+
+    def slow(username):
+        _save_name("z", "zed", 0)
+        return {"data": {"id": "5", "username": username}}
+
+    fake.get_by_username = slow
+    assert x._user_id("new") == "5"
+    assert x._cache()["users"] == {"jack": "12", "new": "5"} and set(x._cache()["names"]) == {"z"}
+
+
+def test_a_mention_without_an_id_names_nobody() -> None:
+    assert x._usernames([{"username": "bob"}]) == {}

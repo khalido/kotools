@@ -86,6 +86,14 @@ def _isolated_local_settings(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_x_cache(monkeypatch, tmp_path):
+    """Every X read saves the author names it learns; a test's made-up names must not join KO's."""
+    from ko import x
+
+    monkeypatch.setattr(x, "CACHE_FILE", tmp_path / "x_cache.json")
+
+
+@pytest.fixture(autouse=True)
 def _clean_gateway_models():
     """Gateway models are lru_cached with the key they were built with; a fake key from one
     test must not reach a later live test. Same for a faked live catalog."""

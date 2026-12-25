@@ -462,3 +462,28 @@ def test_a_retracted_paper_says_so(monkeypatch, title, retracted, shown):
     assert shown in runner.invoke(app, ["papers", "cites", "W1"]).stdout.split("\t")
     assert runner.invoke(app, ["papers", "get", "W1"]).stdout.startswith(shown)
     assert json.loads(runner.invoke(app, ["papers", "cites", "W1", "--json"]).stdout)[0]["is_retracted"] is retracted
+
+
+def test_papers_get_keeps_a_whole_paper_marked_paid_and_skips_a_preview(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    paper = papers.Work("W1", "10.1/x", "A paper", 2026, 0, "bronze", "https://publisher/x", "J")
+    monkeypatch.setattr(papers, "get", lambda ref: paper)
+
+    def run(length, warning):
+        monkeypatch.setattr(fetch, "fetch", lambda url, **kw: fetch.Fetched("t" * length, "live", warning=warning))
+        return CliRunner().invoke(app, ["papers", "get", "10.1/x"])
+
+    whole = run(40_000, fetch.PAID)
+    assert whole.stdout.startswith("ttt") and fetch.PAID in whole.stderr  # kept, and still says so
+    assert run(40_000, f"{fetch.RETRACTED} · {fetch.PAID}").stdout.startswith("ttt")
+    paper.oa_pdf_urls = ["https://repo/marked.pdf"]  # tried first; a copy with no mark still wins
+    copies = {"https://repo/marked.pdf": fetch.Fetched("m" * 40_000, "pdf", warning=fetch.PAID), paper.oa_url: fetch.Fetched("clean", "live")}
+    monkeypatch.setattr(fetch, "fetch", lambda url, **kw: copies[url])
+    assert CliRunner().invoke(app, ["papers", "get", "10.1/x"]).stdout.startswith("clean")
+    paper.oa_pdf_urls = []
+    preview = run(900, fetch.PAID)
+    assert "A paper" in preview.stdout and "skipped https://publisher/x" in preview.stderr
+    assert "skipped" in run(40_000, "short page: it may be a landing page").stderr

@@ -17,7 +17,6 @@ from ._cli_shared import (
     PANEL_WEB,
     _big,
     _die,
-    _die_from,
     _emit_json,
     _fmt_day,
     _link,
@@ -800,6 +799,9 @@ def papers_search(
     _echo_works(results, as_json, long=long)
 
 
+_FULL_PAPER_CHARS = 10_000  # an abstract page or a preview is well under this, a paper well over
+
+
 @papers_app.command("get")
 def papers_get(
     ref: str = typer.Argument(..., help="DOI, doi.org URL, arxiv id, or OpenAlex W-id"),
@@ -827,6 +829,7 @@ def papers_get(
     if not info:
         # try each OA candidate in turn — direct PDFs first, landing page last;
         # a direct PDF often works where the landing page bot-blocks (MDPI etc.)
+        copy = None  # (url, what was fetched, its warning)
         for url in w.full_text_urls:
             try:
                 r = fetch_mod.fetch(url, save=out is None)
@@ -834,10 +837,19 @@ def papers_get(
                 _die(str(e), code="usage")
             except Exception:  # noqa: S112 — dead/blocked → try the next candidate
                 continue
-            if r.warning and r.warning != fetch_mod.RETRACTED:  # a landing page, not the paper
-                typer.echo(f"[skipped {url}: {r.warning}]", err=True)
+            warning = r.warning.removeprefix(fetch_mod.RETRACTED).removeprefix(" · ")  # already shown
+            # a landing page or a preview, not the paper; but some publishers mark a whole one as paid
+            if warning and not (warning == fetch_mod.PAID and len(r.text) >= _FULL_PAPER_CHARS):
+                typer.echo(f"[skipped {url}: {warning}]", err=True)
                 continue
-            note = f"oa copy: {url}" + (f"; {r.note}" if r.note else "")
+            if warning and copy:
+                continue
+            copy = (url, r, warning)
+            if not warning:
+                break  # else a later copy may be free of doubt
+        if copy:
+            url, r, warning = copy
+            note = f"oa copy: {url}" + "".join(f"; {b}" for b in (r.note, warning) if b)
             typer.echo(f"[{note}]", err=True)
             _write_doc(r.text, out)
             return
@@ -1270,12 +1282,12 @@ def pdf(
 # --- x helpers ---
 
 
-def _echo_posts(posts: list[x_mod.Post], as_json: bool, *, long: bool = False) -> None:
-    typer.echo(f"[x · {len(posts)} post(s) read · ~${x_mod.cost(posts):.3f}]", err=True)
+def _echo_posts(posts: x_mod.Posts, as_json: bool, *, long: bool = False) -> None:
+    typer.echo(f"[x · {len(posts)} post(s) · ~${posts.cost:.3f}]", err=True)
     if as_json:
         # asdict() misses @property fields — inject url explicitly so JSON consumers
         # get the post link (text path already shows it via the property directly).
-        rows = [{k: v for k, v in asdict(p).items() if k != "user_read"} | {"url": p.url} for p in posts]
+        rows = [asdict(p) | {"url": p.url} for p in posts]
         typer.echo(json.dumps(rows, default=str))
         return
     for p in posts:
@@ -1304,13 +1316,8 @@ def x_post(
     ref: str = typer.Argument(..., help="a post link (x.com/<handle>/status/<id>) or post id"),
     as_json: bool = typer.Option(False, "--json", help="emit JSON instead of text"),
 ) -> None:
-    """One post in full, with what it quotes or replies to: `ko x <post-url>`. The author is
-    the link's handle, unchecked; `ko fetch <post-url>` has X confirm it (1¢ more per author)."""
-    try:
-        posts = x_mod.get(ref)
-    except Exception as e:
-        _die_from(e, as_json=as_json)
-    _echo_posts(posts, as_json, long=True)
+    """One post in full, with what it quotes or replies to (up to 1.5¢ each): `ko x <post-url>`."""
+    _echo_posts(x_mod.get(ref), as_json, long=True)
 
 
 @x_app.command("search")
@@ -1491,7 +1498,7 @@ def fetch_cmd(
 ) -> None:
     """URL → clean markdown, routed by host (arxiv, YouTube, PDF, reddit, wikipedia), with
     archive.today for paywalls and Wayback for dead links. Takes several URLs.
-    X post links use the paid X API (about 1.5¢ a post, 3¢ with a quoted one).
+    X post links use the paid X API (up to 1.5¢ a post, 3¢ with a quoted one).
     Warns when a page is marked paid (you may have only the preview); leaves out Substack comments.
     Shortcut: `ko <url>`. Alias: `ko webfetch`."""
     # Sequential fetch, mirroring `ko exa get`: per-URL failures go to stderr and are skipped;
@@ -1509,17 +1516,22 @@ def fetch_cmd(
         try:
             r = fetch_mod.fetch_within(timeout, u, **kwargs) if timeout else fetch_mod.fetch(u, **kwargs)
         except Exception as e:
-            typer.echo(f"[failed: {u} — {e}]", err=True)
+            if len(urls) > 1:  # a single URL's reason is the command's error, below
+                typer.echo(f"[failed: {u} — {e}]", err=True)
             rows.append({"url": u, "error": str(e), "code": getattr(e, "code", "error")})
             continue
         docs.append((u, r))
         rows.append({"url": u, "title": r.title, "source": r.source, "tokens": _tokens(r), "note": r.note, "warning": r.warning, "text": r.text})
         typer.echo(_fetch_banner(r), err=True)  # one token banner per document
+    if len(urls) > 1 and (errors := [f"{r['code']}: {r['url'][:60]}" for r in rows if "error" in r]):
+        from . import logs
+
+        logs.add(fetch_errors=" | ".join(errors))  # for `ko logs --json`; one URL's reason is its error_msg
     if not docs:  # nothing succeeded → runtime error
         if as_json:  # same array shape as a partial run, so a caller parses one thing
             typer.echo(json.dumps(rows))
         _die(
-            f"no content returned for any of the {len(urls)} URL(s)",
+            rows[0]["error"] if len(rows) == 1 else f"no content returned for any of the {len(urls)} URL(s)",
             as_json=as_json,
             code=codes.pop() if len(codes := {r.get("code") for r in rows}) == 1 and None not in codes else "error",
         )
