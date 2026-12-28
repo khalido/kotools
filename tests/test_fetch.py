@@ -1114,6 +1114,8 @@ def test_the_outermost_paid_flag_decides():
     assert fetch._paid(page('{"@graph":[{"@type":"WebSite"},{"isAccessibleForFree":"https://schema.org/False"}]}')) == fetch.PAID
     # a list or an @graph isn't a level: the free WebPage doesn't hide the paid article beside it
     assert fetch._paid(page('{"isAccessibleForFree":true}', '{"@graph":[{"isAccessibleForFree":false}]}')) == fetch.PAID
+    # nor does the site's own free flag, in another script, hide an article with a paid part
+    assert fetch._paid(page('{"@type":"WebSite","isAccessibleForFree":true}', f"{{{part}}}")) == fetch.PAID
     for messy in ("<![CDATA[{}]]>", "<!-- {} -->", "{};", "[{},]"):
         assert fetch._paid(page(messy.replace("{}", '{"isAccessibleForFree":false}'))) == fetch.PAID
         assert fetch._paid(page(messy.replace("{}", '{"isAccessibleForFree":true}'))) == ""
@@ -1174,3 +1176,20 @@ def test_substack_comments_are_left_out():
     assert "reader disagrees" in fetch._extract(html.replace("substack-comments", "x"), "https://blog.example.com/p/post")
     text = fetch._extract(html, "https://blog.example.com/p/post")
     assert "Paragraph 29" in text and "reader disagrees" not in text
+
+
+def test_everything_that_fetches_an_x_post_says_what_it_cost(monkeypatch, capsys):
+    from ko import cli_ai, notebook
+    from ko.agents import _toolsets
+
+    post = fetch.Fetched(text="a post", source="x", note="x api · ~$0.015", title="@a on X")
+    monkeypatch.setattr(fetch, "fetch", lambda url, **kw: post)
+    monkeypatch.setattr(notebook, "add_text_source", lambda *a, **kw: notebook.Source("s", "n", "t", "markdown", state="ACTIVE"))
+    url = "https://x.com/a/status/1"
+    for read in (
+        lambda: cli_ai._gather(url),
+        lambda: notebook.add_sources("nb", [url], fetch_urls=True),
+        lambda: _toolsets.fetch_url(url),
+    ):
+        read()
+        assert "~$0.015" in capsys.readouterr().err

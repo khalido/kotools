@@ -26,7 +26,7 @@ _TABS = [cli_google.gdocs_mod.TabInfo(0, "Acme", "t.0", 0)]
 _CASES = [
     (["gsheets", "info", "S"], None, ("gsheets_mod", "resolve_sheet"), SheetsError),
     (["gsheets", "tabs", "S"], None, ("gsheets_mod", "resolve_sheet"), SheetsError),
-    (["gsheets", "get", "S", "T!A1"], None, ("gsheets_mod", "get_range"), SheetsError),
+    (["gsheets", "get", "S", "T!A1"], None, ("gsheets_mod", "batch_get"), SheetsError),
     (["gsheets", "set", "S", "A1", "x"], None, ("gsheets_mod", "write_values"), SheetsError),
     (["gsheets", "put", "S"], '{"A1": 1}', ("gsheets_mod", "write_ranges"), SheetsError),
     (["gsheets", "find", "S", "x"], None, ("gsheets_mod", "find_cells"), SheetsError),

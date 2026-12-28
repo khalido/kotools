@@ -2,15 +2,23 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-27 — `ko gsheets get` reads several ranges
+
+Of 215 logged `get` calls since mid-November, 154 came in bursts reading different parts of one sheet within a minute. `get` now takes any number of ranges or tabs and sends one `batch_get`; a single range goes the same way and prints as before. Several ranges print under `==> range <==` lines, as `head` does with several files, and `--json` is a list of `{range, rows}` (a list, not an object, so a range asked twice isn't lost). One bad range fails the whole call, and Google's error names it.
+
+## 2026-12-26 — `ko gsheets info` shows each tab's shape
+
+`gsheets.get_meta` had no caller here, while four scripts in another repo call their own copy and agents kept writing raw `spreadsheets.get` calls for the same facts. It is now `get_info(details=True)`: one call, counts rather than ranges. The colour-rule count is there because `addConditionalFormatRule` alone piles up duplicates; with the count, one `ko gsheets batch --yes` deletes the old rules (index 0, that many times) and adds the new ones. `--json` adds `details` and leaves `tabs` a list of names. Checked live on 14 sheets (0.7 to 1.7 s).
+
 ## 2026-12-25 — X author names kept for 30 days
 
 - **Why:** lists, searches and timelines asked X to send the authors along, and paid $0.010 for each one on every read. KO asked whether a cache would save money, and whether the SDK has one. It doesn't.
 - **Measured** on X's balance: 10 posts cost $0.05; the same 10 posts with their authors, minutes later, cost $0.10 more. So ko no longer asks for authors with the posts, and looks up only names it doesn't have.
 - **`ko x ai`, first read with an empty cache:** $0.22 for 20 posts (11 authors, 6 looked up, the rest named in the posts). A repeat the same day is free at X either way, so the saving from the next day on is expected, not yet seen.
 - **30 days from when X gave the name,** not from last use, or someone read daily would never be checked again after changing handle. A name found in a post is dated by the post. Retweets name nobody, since their text can be years old. All 11 names found in posts matched X's own lookup.
-- **Saves are locked and re-read the file first.** `/ko-review` found that `ko ai` reading several links at once (tool calls run in threads) could crash a paid read or lose names: `write_atomic`'s temp file was named by process only. It now carries the thread too, for every caller.
+- **Saves take a file lock, re-read the file and keep the newer name.** `/ko-review` found that `ko ai` reading several links at once (tool calls run in threads) could crash a paid read or lose names: `write_atomic`'s temp file was named by process only, and now carries the thread too. Gemini Neon then found that a thread lock doesn't cover two ko processes: four saving at once kept 48 of 160 names.
 - **A failed name lookup fails the read.** Showing `@i` instead would hide it, and a retry the same day is free.
-- **Posts aren't cached:** of 27 posts read by link since mid-November, 2 were read on more than one day. Like counts would go stale, and deleted posts would stay.
+- **Posts aren't kept beyond `ko fetch`'s usual hour:** of 27 posts read by link since mid-November, 2 were read on more than one day. Like counts would go stale, and deleted posts would stay.
 - **Short pages, left as is (KO):** X can send 18 of 20 posts asked for, and `_collect` then buys a whole second page (15 posts, $0.075) to show the last two. Stopping at the first page would save that but show fewer posts than asked.
 
 ## 2026-12-25 — X authors: free when X says so, else looked up
@@ -20,7 +28,7 @@ Newest first. Big picture only — git commits have the detail; candidate ideas 
 - **Only on posts under 30 days old:** the handle is from when the post was made. A 2019 post still links `LovesNandos` where the account is now `lovesnandos`, so after a rename the old handle could be someone else's.
 - **A quoted post's link isn't used:** whoever quotes it can paste any handle.
 - **The price is about right:** X's `/2/usage/credits` balance fell $0.05 for six user lookups (list price $0.06; repeat reads the same day are free). The API spec's `username` expansion returns nothing.
-- **Paid flag** (`ko fetch`): the outermost `isAccessibleForFree` wins. Wired marks an article free with a paid part inside; MIT Technology Review marks only the part. Checked on 20 saved pages from 9 publishers.
+- **Paid flag** (`ko fetch`): the outermost `isAccessibleForFree` wins. Wired marks an article free with a paid part inside; MIT Technology Review marks only the part. Checked on 20 saved pages from 9 publishers. Each script on a page is judged by itself, so a site's own free flag can't hide an article with a paid part.
 - **Tests** use a fake X client that returns only the fields asked for. 15 deliberate breakages of the code were all caught.
 - **Not done:** microdata paid flags; X's charge inside `ko ai`'s $1 budget, which counts model calls only.
 

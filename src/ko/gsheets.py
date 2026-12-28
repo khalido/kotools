@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
@@ -37,10 +37,31 @@ from ko.google_auth import (
 
 
 @dataclass
+class TabDetails:
+    """One tab's shape, no cell data. `rows` and `cols` are the grid's size, not the used range
+    (None on a tab that is only a chart); the rest count what the tab carries."""
+    name: str
+    gid: int
+    rows: int | None
+    cols: int | None
+    hidden: bool
+    frozen_rows: int
+    frozen_cols: int
+    merges: int
+    charts: int
+    tables: int
+    filters: int  # 1 when the tab's filter is on (saved filter views aren't counted)
+    protected: int
+    banded: int
+    colour_rules: int
+
+
+@dataclass
 class SheetInfo:
     id: str
     title: str
     tabs: list[str]
+    details: list[TabDetails] = field(default_factory=list)  # filled by get_info(details=True)
 
 
 class SheetsError(GoogleError):
@@ -299,24 +320,54 @@ def range_from_anchor(anchor: str, n_rows: int, n_cols: int) -> str:
 # --- read primitives ----------------------------------------------------
 
 
-def get_info(spreadsheet_id: str) -> SheetInfo:
-    """Fetch a sheet's title and tab names."""
+_DETAIL_FIELDS = (
+    "properties.title,sheets(properties(sheetId,title,hidden,gridProperties),merges,basicFilter.range,"
+    "charts.chartId,tables.tableId,protectedRanges.protectedRangeId,bandedRanges.bandedRangeId,"
+    "conditionalFormats.ranges)"
+)
+
+
+def get_info(spreadsheet_id: str, *, details: bool = False) -> SheetInfo:
+    """Fetch a sheet's title and tab names; `details` adds each tab's shape. One call either way."""
+    fields = _DETAIL_FIELDS if details else "properties.title,sheets.properties.title"
     try:
-        result = (
-            _svc()
-            .spreadsheets()
-            .get(spreadsheetId=spreadsheet_id, fields="properties.title,sheets.properties.title")
-            .execute(num_retries=3)
-        )
+        result = _svc().spreadsheets().get(spreadsheetId=spreadsheet_id, fields=fields).execute(num_retries=3)
     except HttpError as e:
         _handle(e, spreadsheet_id)
+    sheets = result.get("sheets", [])
     info = SheetInfo(
         id=spreadsheet_id,
         title=result["properties"]["title"],
-        tabs=[s["properties"]["title"] for s in result.get("sheets", [])],
+        tabs=[s["properties"]["title"] for s in sheets],
+        details=[_tab_details(s) for s in sheets] if details else [],
     )
     remember_sheet(spreadsheet_id, info.title)  # learn this sheet's title -> id for name lookups
     return info
+
+
+def _tab_details(sheet: dict) -> TabDetails:
+    p = sheet["properties"]
+    grid = p.get("gridProperties", {})
+
+    def count(key: str) -> int:
+        return len(sheet.get(key, []))
+
+    return TabDetails(
+        name=p["title"],
+        gid=p.get("sheetId", 0),
+        rows=grid.get("rowCount"),
+        cols=grid.get("columnCount"),
+        hidden=p.get("hidden", False),
+        frozen_rows=grid.get("frozenRowCount", 0),
+        frozen_cols=grid.get("frozenColumnCount", 0),
+        merges=count("merges"),
+        charts=count("charts"),
+        tables=count("tables"),
+        filters=int("basicFilter" in sheet),
+        protected=count("protectedRanges"),
+        banded=count("bandedRanges"),
+        colour_rules=count("conditionalFormats"),
+    )
 
 
 def first_tab(spreadsheet_id: str) -> str:
@@ -326,26 +377,6 @@ def first_tab(spreadsheet_id: str) -> str:
     if not tabs:
         raise SheetsNotFound(f"{spreadsheet_id} has no tabs")
     return tabs[0]
-
-
-def get_meta(spreadsheet_id: str) -> dict:
-    """Per-tab structural metadata — no cell data. Each tab carries its grid size,
-    frozen panes, hidden flag, tab colour, and the lists of charts / merges /
-    protected ranges / bandings / basic filter. Cheap; use it to map a sheet's
-    shape before reading values."""
-    fields = (
-        "properties.title,"
-        "sheets.properties,"
-        "sheets.charts.chartId,"
-        "sheets.merges,"
-        "sheets.basicFilter.range,"
-        "sheets.protectedRanges.protectedRangeId,"
-        "sheets.bandedRanges.bandedRangeId"
-    )
-    try:
-        return _svc().spreadsheets().get(spreadsheetId=spreadsheet_id, fields=fields).execute(num_retries=3)
-    except HttpError as e:
-        _handle(e, spreadsheet_id)
 
 
 def get_range(

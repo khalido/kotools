@@ -683,3 +683,54 @@ def test_a_handle_lookup_keeps_what_another_ko_saved_meanwhile(fake_x) -> None:
 
 def test_a_mention_without_an_id_names_nobody() -> None:
     assert x._usernames([{"username": "bob"}]) == {}
+
+
+def test_two_ko_processes_keep_each_others_names() -> None:
+    import subprocess
+    import sys
+
+    save = (
+        "import pathlib, sys; from ko import x\n"
+        "x.CACHE_FILE = pathlib.Path(sys.argv[1])\n"
+        "for i in range(40): x._save_names({f'{sys.argv[2]}{i}': ['n', '2026-12-25']}, '2026-01-01')"
+    )
+    running = [subprocess.Popen([sys.executable, "-c", save, str(x.CACHE_FILE), who]) for who in "abc"]
+    assert [p.wait(timeout=60) for p in running] == [0, 0, 0]
+    assert len(x._cache()["names"]) == 120
+
+
+def test_an_old_posts_name_does_not_replace_a_newer_one_saved_meanwhile(fake_x) -> None:
+    fake = fake_x({"id": "1", "author_id": "a", "text": "pic", "created_at": _days_ago(20), "entities": _own_photo("old_name", "1")},
+                  {"id": "2", "author_id": "b", "text": "hi", "created_at": RECENT})
+    look_up = fake.get_by_ids
+
+    def slow(ids):
+        _save_name("a", "new_name", 0)
+        return look_up(ids)
+
+    fake.get_by_ids = slow
+    x.search("q")
+    names = x._cache()["names"]
+    assert names["a"][0] == "new_name" and names["b"][0] == "user_b"
+
+
+def test_asking_for_no_posts_buys_none(monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+    from ko.config import KoError
+
+    def buys(**kw):
+        pytest.fail("asked X for something it bills")
+
+    api = SimpleNamespace(search_recent=buys, get_posts=buys)
+    monkeypatch.setattr(x, "_client", lambda: SimpleNamespace(posts=api, lists=api, users=api))
+    monkeypatch.setattr(x, "_user_id", buys)  # looking up a handle or a list by name is billed too
+    monkeypatch.setattr(x, "_resolve_list", buys)
+    for args in (["search", "q"], ["list", "9"], ["user", "jack"]):
+        for n in ("0", "-1"):
+            assert CliRunner().invoke(app, ["x", *args, "-n", n]).exit_code == 2
+    for read in (lambda: x.search("q", n=0), lambda: x.list_posts("ai", n=0), lambda: x.user_posts("jack", n=-1)):
+        with pytest.raises(KoError) as e:
+            read()
+        assert e.value.code == "usage"

@@ -21,6 +21,7 @@ from ._cli_shared import (
     _NetTyper,
     _no_results,
     _reject_group_flags,
+    _table,
     _tsv_cell,
     _write_doc,
     app,
@@ -420,6 +421,17 @@ def _gsheets_account(
     _set_account(account)
 
 
+def _tab_row(t: gsheets_mod.TabDetails) -> list[str]:
+    counts = [
+        (t.frozen_rows, "frozen row"), (t.frozen_cols, "frozen column"), (t.merges, "merge"),
+        (t.charts, "chart"), (t.tables, "table"), (t.filters, "filter"), (t.protected, "protected range"),
+        (t.banded, "banded range"), (t.colour_rules, "colour rule"),
+    ]
+    has = ["hidden"] * t.hidden + [f"{n} {what}{'s' * (n > 1)}" for n, what in counts if n]
+    size = "chart only" if t.rows is None else f"{t.rows}×{t.cols}"
+    return [t.name, size, ", ".join(has)]
+
+
 @gsheets_app.command("info")
 def gsheets_info(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
@@ -428,15 +440,15 @@ def gsheets_info(
         False, "--json", help="emit JSON instead of plain text"
     ),
 ) -> None:
-    """Show a sheet's title and tab names."""
+    """Show a sheet's title and each tab's shape: grid size, hidden, frozen rows, and counts of merges, charts, filters, colour rules and the like. Names only: `ko gsheets tabs`."""
     _set_account(account)
-    info = gsheets_mod.get_info(gsheets_mod.resolve_sheet(spreadsheet_id))
+    info = gsheets_mod.get_info(gsheets_mod.resolve_sheet(spreadsheet_id), details=True)
     if as_json:
         _emit_json(info)
         return
     typer.echo(info.title)
-    for t in info.tabs:
-        typer.echo(f"  {t}")
+    for line in _table([_tab_row(t) for t in info.details]):
+        typer.echo(f"  {line}")
 
 
 @gsheets_app.command("tabs")
@@ -458,14 +470,14 @@ def gsheets_tabs(
 @gsheets_app.command("get")
 def gsheets_get(
     spreadsheet_id: str = typer.Argument(..., help=_SHEET_HELP),
-    range_name: str = typer.Argument(
+    ranges: list[str] = typer.Argument(
         None,
-        help="A1 range ('Jobs!A4:T10'), a bare tab name ('Cars' = that tab's whole used range), or "
-        "omit entirely for the first tab's used range",
+        help="A1 ranges ('Jobs!A4:T10') or bare tab names ('Cars' = that tab's whole used range), as many as "
+        "you need; omit entirely for the first tab's used range",
     ),
     account: str = _ACCOUNT_OPT,
     as_json: bool = typer.Option(
-        False, "--json", help="emit JSON (2D array) instead of TSV"
+        False, "--json", help="emit JSON instead of TSV: a 2D array, or a list of {range, rows} for several ranges"
     ),
     raw: bool = typer.Option(
         False, "--raw", help="return raw unformatted values (numbers stay numbers)"
@@ -474,22 +486,27 @@ def gsheets_get(
         False, "--formula", help="return formulas instead of values"
     ),
 ) -> None:
-    """Fetch an A1 range, a whole tab (bare tab name), or — with no range — the first tab's used
-    range. TSV by default; --json for a 2D array. Rows are padded to a rectangle, so a short row
-    never shifts columns under `cut -f` / JSON indexing."""
+    """Fetch ranges or whole tabs as TSV, rows padded to a rectangle; several come in one API call,
+    each under a `==> range <==` line. Example: `ko gsheets get budget Cars 'Jobs!A1:C9'`."""
     _set_account(account)
     if raw and formula:
         _die("--raw and --formula are mutually exclusive", as_json=as_json, code="usage")
     render = "UNFORMATTED_VALUE" if raw else "FORMULA" if formula else "FORMATTED_VALUE"
     sid = gsheets_mod.resolve_sheet(spreadsheet_id)
-    if range_name is None:  # no range -> the first tab's used range (one metadata call)
-        api_range = gsheets_mod.quote_tab(gsheets_mod.first_tab(sid))
-    elif "!" in range_name:  # a full 'Tab!A1:Z9' — the caller owns any quoting
-        api_range = range_name
-    else:  # a bare tab name -> that tab's used range, quoted if it needs it
-        api_range = gsheets_mod.quote_tab(range_name)
-    rows = gsheets_mod.get_range(sid, api_range, value_render=render)
-    _emit_rows(gsheets_mod.pad_rectangular(rows), as_json)
+    asked = ranges or [gsheets_mod.first_tab(sid)]  # no range -> the first tab (one metadata call)
+    # a full 'Tab!A1:Z9' goes as is (the caller owns any quoting); a bare tab name is quoted if it needs it
+    api_ranges = [r if ranges and "!" in r else gsheets_mod.quote_tab(r) for r in asked]
+    blocks = [gsheets_mod.pad_rectangular(b) for b in gsheets_mod.batch_get(sid, api_ranges, value_render=render)]
+    if len(asked) == 1:
+        _emit_rows(blocks[0], as_json)
+    elif as_json:
+        _emit_json([{"range": r, "rows": rows} for r, rows in zip(asked, blocks, strict=True)])
+    else:
+        for i, (r, rows) in enumerate(zip(asked, blocks, strict=True)):
+            if i:
+                typer.echo()
+            typer.echo(f"==> {r} <==")
+            _emit_rows(rows, as_json=False)
 
 
 @gsheets_app.command("set")

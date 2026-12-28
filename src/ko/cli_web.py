@@ -1330,7 +1330,7 @@ def x_search(
     ),
     n: int = typer.Option(
         10,
-        "--n", "-n",
+        "--n", "-n", min=1,
         help="max posts; API minimum 10 per read (X bills per post read) — smaller --n just truncates the display",
     ),
     days: int = typer.Option(
@@ -1375,7 +1375,7 @@ def x_list(
     ),
     n: int = typer.Option(
         20,
-        "--n", "-n",
+        "--n", "-n", min=1,
         help="max posts; API minimum 10 per read (X bills per post read) — smaller --n just truncates the display",
     ),
     long: bool = typer.Option(False, "--long", help="show full post text without 200-char clipping"),
@@ -1395,7 +1395,7 @@ def x_user(
     ),
     n: int = typer.Option(
         10,
-        "--n", "-n",
+        "--n", "-n", min=1,
         help="max posts; API minimum 5 per read (X bills per post read) — smaller --n just truncates the display",
     ),
     long: bool = typer.Option(False, "--long", help="show full post text without 200-char clipping"),

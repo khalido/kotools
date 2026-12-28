@@ -13,7 +13,7 @@ guessing flags. `ko doctor` tells you what's configured and what isn't.
 
 - **stdout is data, stderr is notes.** Safe to pipe.
 - Plain text or **TSV** by default — `cut -f 2` works. `--json` on most reads gives an array
-  of objects (a few return one object; `gsheets get` is a 2D array).
+  of objects (a few return one object; `gsheets get` is a 2D array, or `{range, rows}` objects for several ranges).
 - **Exit codes**: `0` success *including empty results*, `1` runtime error (network, auth,
   bad upstream), `2` usage error. Empty is never an error — an empty list is `[]` and exit 0.
 - Under `--json`, errors are `{"error": ..., "code": ...}` on stderr.

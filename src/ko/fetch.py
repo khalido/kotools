@@ -484,25 +484,29 @@ PAID = "paid article: this may be only the free preview"
 
 
 def _paid(html: str) -> str:
-    """The warning for a page its publisher marks as not free, else "". The outermost flag wins: a
-    free article can hold a paid part (Wired), and some pages flag only the part (MIT Tech Review)."""
+    """The warning for a page its publisher marks as not free, else "". Any one script can say so."""
+    scripts = re.findall(r"<script\b[^>]*ld\+json[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL)
+    return PAID if any(map(_marks_paid, scripts)) else ""
+
+
+def _marks_paid(script: str) -> bool:
+    """Whether one JSON-LD script says "not free". Its outermost flag wins: a free article can hold a
+    paid part (Wired), and some pages flag only the part (MIT Tech Review)."""
 
     def flat(data) -> list[dict]:  # a list or an `@graph` is packaging, not a level
         if isinstance(data, list):
             return [n for item in data for n in flat(item)]
         return [data, *flat(data.get("@graph"))] if isinstance(data, dict) else []
 
-    level = []
-    for script in re.findall(r"<script\b[^>]*ld\+json[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL):
-        try:
-            level += flat(json.loads(script, strict=False))
-        except (ValueError, RecursionError):  # not clean JSON (a CDATA wrapper, a stray comma): read the flag as text
-            level += [{"isAccessibleForFree": False}] if _PAID_RE.search(script) else []
+    try:
+        level = flat(json.loads(script, strict=False))
+    except (ValueError, RecursionError):  # not clean JSON (a CDATA wrapper, a stray comma): read the flag as text
+        return bool(_PAID_RE.search(script))
     while level:
         if flags := [str(n["isAccessibleForFree"]).lower() for n in level if "isAccessibleForFree" in n]:
-            return PAID if any(f.endswith("false") for f in flags) else ""  # false, "False" or a schema.org/False link
+            return any(f.endswith("false") for f in flags)  # false, "False" or a schema.org/False link
         level = [child for n in level for key, value in n.items() if key != "@graph" for child in flat(value)]
-    return ""
+    return False
 
 
 def _warn_if_short(r: Fetched, resp: httpx.Response) -> Fetched:

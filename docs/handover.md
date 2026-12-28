@@ -1,4 +1,4 @@
-# Handover — 2026-12-25
+# Handover — 2026-12-27
 
 Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's open.
 
@@ -19,6 +19,7 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 - **Substack in `ko fetch`** (2026-12-25): paid articles warn that the text may be only the preview (any site with `isAccessibleForFree: false`), and reader comments are left out. The warning doesn't reach archive.today or Exa text.
 - **Packages upgraded again** (2026-12-18): 21 in `uv.lock` (pydantic-ai 2.82, google-genai 3.11, liteparse 2.25, sse-starlette 4.0), wrangler 4.175. Suite passes (1,436); live checks on llm (text, schema), decide, ai, sum, cal, drive, exa, pdf, doc, `yt -s` and `brief --raw`. Not run: a wrangler deploy or dry run.
 - **Paper tools fixed** (2026-12-16; WORKLOG has the why): `ko arxiv` queues across processes and caches, `ko papers` takes KO's OpenAlex key (in `~/.zshrc.local`, $1 a day) and searches titles and abstracts of every work type, `--semantic` searches by meaning, retracted papers are marked, `ko hf top` respects its period, `ko fetch` warns on short pages. Reviewed by Gemini, then the arXiv queue was rewritten from its findings, and reviewed again by `/ko-review` and Gemini. An Opus big-picture review (2026-12-16) then cleared the push.
+- **Sheets** (2026-12-27): `info` shows each tab's shape, `get` reads several ranges in one call.
 - **Push check for private names** (2026-12-17): `scripts/pre-push`, installed in this clone only. The list, `~/.config/ko/private-words.txt`, is not in dotfiles, so it has no backup yet.
 
 ## Next, in order
@@ -40,8 +41,10 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 11. **`ko decide --each`** cuts rows over 1,600 characters and doesn't say so (`_EACH_ROW_MAX_CHARS`, `llm.py`). That breaks fail-loud. `ko decide` has been on Jev 1.16 since 2026-12-16 (it asks for `jev-latest`); the 20 rows per request were measured in November on an older version, so re-measure when touching this.
 12. From the Opus review: one cache helper in `dirs.py` (near-copies in fetch, arxiv, flight, polymarket; polymarket crashes on a corrupt file), and a `live` marker so the test suite stops making small paid calls.
 13. `ko fetch`: each route adds its own page warnings, so a new warning can miss one; build the page in one shared helper next time a warning is added. `--date` had no uses in 1,269 logged fetches: KO's call to remove it.
-14. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`tests/test_gsheets.py:494`).
-15. **Saved links from jaldi** (KO asked 2026-12-16; proposed, not built): an optional, read-only command over `item`, `item_tag` and `item_fts` in `~/Library/Application Support/jaldi/content.db`. Open it with `mode=ro`, read named columns only, stay out of the way where the file is missing, and print the age of the last X sync. X bookmarks need a user sign-in, which jaldi has, so ko needs no X OAuth of its own.
+14. Later: `lazy import` (PEP 810) in place of imports inside functions, if exa-py#306 stalls; move the live-network test out of the default suite (`test_get_info_on_public_sheet`).
+15. **`ko gsheets set` splits quoted TSV cells:** a polars/pandas/Excel TSV with a tab or line break inside a cell lands in the wrong cells, with no warning. `_parse_cells` splits on raw tabs and newlines; Python's `csv` reader with a tab delimiter handles quoting. JSON input is fine.
+16. **Six unused `gsheets.py` functions stay for now** (KO, 2026-12-27): `get_ranges`, `write_row`, `write_column`, `write_df`, `add_chart`, `set_conditional_rules`. Existing commands do each job; don't raise it again without new evidence.
+17. **Saved links from jaldi** (KO asked 2026-12-16; proposed, not built): an optional, read-only command over `item`, `item_tag` and `item_fts` in `~/Library/Application Support/jaldi/content.db`. Open it with `mode=ro`, read named columns only, stay out of the way where the file is missing, and print the age of the last X sync. X bookmarks need a user sign-in, which jaldi has, so ko needs no X OAuth of its own.
 
 ## `ko wa`: things the code can't tell you
 

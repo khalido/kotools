@@ -34,10 +34,10 @@ everything else works — `my_lists` skips it rather than failing.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import re
 import sys
-import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -60,7 +60,6 @@ DEFAULT_LIST_N = 20
 NAME_DAYS = 30  # how long an author's name is trusted: people change their handles
 POST_FIELDS = ["created_at", "public_metrics", "author_id", "note_tweet", "entities"]
 CACHE_FILE = state_file("x_cache.json")  # state, not config — never dotfile-synced
-_cache_lock = threading.Lock()
 
 
 def _default_handle() -> str:
@@ -267,11 +266,12 @@ def _authors(posts: list) -> tuple[dict[str, str], int]:
 
 
 def _save_names(new: dict[str, list[str]], oldest: str) -> None:
+    """Add these names to the cache. The newer name wins: another read may have saved one meanwhile."""
     if not new:
         return
     with _cache_update() as cache:
         kept = {uid: known for uid, known in cache.get("names", {}).items() if known[1] >= oldest}
-        cache["names"] = kept | new
+        cache["names"] = kept | {uid: known for uid, known in new.items() if uid not in kept or known[1] >= kept[uid][1]}
 
 
 def _day(when: datetime) -> str:
@@ -364,6 +364,8 @@ def _cache() -> dict:
 def _page_size(n: int, floor: int) -> int:
     """X's max_results for `n` posts: the endpoint's floor up to 100 a page. X bills every post
     it returns, so asking below the floor says so instead of quietly paying for more."""
+    if n < 1:
+        raise config.KoError(f"asked X for {n} posts: it bills at least {floor} a request, so ask for 1 or more", "usage")
     if n < floor:
         print(f"note: X returns at least {floor} posts a request and bills each; showing {n}", file=sys.stderr)
     return max(floor, min(n, 100))
@@ -371,9 +373,11 @@ def _page_size(n: int, floor: int) -> int:
 
 @contextmanager
 def _cache_update() -> Iterator[dict]:
-    """The cache as it is on disk now, saved after the block. Never call X inside it: an agent reads
-    several links at once, in threads, and each would wait for the others."""
-    with _cache_lock:
+    """The cache as it is on disk now, saved after the block. Other ko processes, and an agent's other
+    threads, wait their turn (a file lock), so never call X inside it."""
+    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(CACHE_FILE.with_suffix(".lock"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
         cache = _cache()
         yield cache
         write_atomic(CACHE_FILE, json.dumps(cache, indent=1))
@@ -464,10 +468,11 @@ def list_posts(
 ) -> Posts:
     """Recent posts from a list, newest first. `name` may be a list name (yours), a bare
     list id, or an `x.com/i/lists/<id>` URL — id/URL read any public list directly."""
+    size = _page_size(n, 10)  # before the lookups below, which X bills too
     handle = handle or _default_handle()
     pages = _client().lists.get_posts(
         id=_resolve_list(name, handle),
-        max_results=_page_size(n, 10),
+        max_results=size,
         post_fields=POST_FIELDS,
     )
     return _collect(pages, n)
@@ -484,10 +489,11 @@ def _parse_handle(ref: str) -> str:
 def user_posts(handle: str, n: int = DEFAULT_MAX_RESULTS) -> Posts:
     """Recent posts from one user's timeline (their tweets + retweets), newest first.
     `handle` may be @name, bare name, or an x.com/<name> profile URL."""
+    size = _page_size(n, 5)  # before the handle lookup, which X bills too
     uid = _user_id(_parse_handle(handle))
     pages = _client().users.get_posts(
         id=uid,
-        max_results=_page_size(n, 5),
+        max_results=size,
         post_fields=POST_FIELDS,
     )
     return _collect(pages, n)

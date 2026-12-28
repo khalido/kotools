@@ -20,6 +20,8 @@ Cut a release with the repo's `/release` skill.
 - `ko papers get`, `cites` and `refs` mark retracted papers: the title starts with RETRACTED, and `--json` has `is_retracted`. When `get` or `ko fetch <doi>` returns the text, the notice is on stderr (`warning` in `ko fetch --json`). `search` leaves them out.
 
 ### Changed
+- `ko gsheets get` takes several ranges or tabs and reads them in one call, each under a `==> range <==` line (`--json`: a list of `{range, rows}`). One range prints as before.
+- `ko gsheets info` shows each tab's shape: grid size, hidden, frozen rows and columns, and how many merges, charts, tables, filters, protected or banded ranges and colour rules it has. `--json` keeps `tabs` and adds `details`.
 - `ko papers search` matches titles, abstracts and keywords instead of full text, and includes conference papers, books, reports and theses: "attention is all you need" now finds the paper. `--type` takes the new types; `refs` covers the first 100 references (was 50).
 - `ko arxiv search` and `info` take turns across all ko processes, 3 seconds apart as arXiv asks, and cache results for 6 hours. `-n` goes up to 1,000. Parallel agents no longer get HTTP 429s. `ko arxiv fetch` reads authors from the abstract page, not the API.
 - `ko brief` reads unread mail from the last two days (it was the newest 10 of any age), grouped by thread and without promotions, knows the date, links what it recommends, and no longer adds advice of its own.
@@ -31,6 +33,7 @@ Cut a release with the repo's `/release` skill.
 - `ko fetch` warns when the publisher marks an article as paid: you may have only the free preview (`warning` in `--json`). It used to return a paid Substack post's preview as if it were the whole post.
 - `ko fetch` leaves out reader comments on Substack posts; they followed the post with nothing to mark them.
 - `ko x` remembers author names for 30 days, so a list, search or timeline stops paying 1 cent per author on every read.
+- `ko x -n 0` (or below) is an error; it used to buy 10 posts anyway.
 - `ko x` showed 0 reposts on every post; it now shows the count, and its cost estimate includes authors, and posts X bills for but `-n` leaves out. Links are the real ones, not `t.co`, and `&amp;` reads as `&`.
 - `ko x` gives up after 30 seconds without an answer (it waited for ever), and labels its errors: `not_found`, `upstream` or `network`.
 - `ko fetch` on an X profile or list page fails and names the `ko x` command to use. It used to return X's "JavaScript is disabled" notice as the page.

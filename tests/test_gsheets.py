@@ -415,6 +415,33 @@ def test_get_info_remembers_title(monkeypatch, tmp_path):
     assert gsheets.load_aliases()["Fleet"]["id"] == "FLEET_ID"  # learned on read
 
 
+def test_info_shows_each_tabs_shape(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from ko.cli import app
+
+    monkeypatch.setenv("KO_STATE_DIR", str(tmp_path))
+    meta = {"properties": {"title": "Fleet"}, "sheets": [
+        {"properties": {"sheetId": 7, "title": "Cars", "gridProperties": {"rowCount": 90, "columnCount": 8, "frozenRowCount": 1, "frozenColumnCount": 2}},
+         "tables": [{"tableId": "t"}], "bandedRanges": [{"bandedRangeId": 4}],
+         "merges": [{}, {}], "charts": [{"chartId": 1}], "basicFilter": {"range": {"sheetId": 7}},
+         "protectedRanges": [{"protectedRangeId": 3}], "conditionalFormats": [{"ranges": [{}]}, {"ranges": [{}]}]},
+        {"properties": {"title": "Old", "hidden": True, "gridProperties": {"rowCount": 5, "columnCount": 2}}},
+        {"properties": {"sheetId": 9, "title": "Trend"}, "charts": [{"chartId": 2}]},  # a chart on its own tab has no grid
+    ]}
+    monkeypatch.setattr(gsheets, "_svc", lambda write=False: _FakeService(meta))
+    out = CliRunner().invoke(app, ["gsheets", "info", "1aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdefg"])
+    assert out.exit_code == 0, out.output
+    assert [line.split(maxsplit=1) for line in out.stdout.splitlines()] == [
+        ["Fleet"],
+        ["Cars", "90×8        1 frozen row, 2 frozen columns, 2 merges, 1 chart, 1 table, 1 filter, 1 protected range, 1 banded range, 2 colour rules"],
+        ["Old", "5×2         hidden"],
+        ["Trend", "chart only  1 chart"],
+    ]
+    details = gsheets.get_info("FLEET_ID", details=True).details
+    assert (details[0].gid, details[1].gid, details[1].rows, details[2].rows) == (7, 0, 5, None)
+
+
 def test_multi_account_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(google_auth.config, "get", lambda *a, **k: None)
     monkeypatch.setattr(google_auth, "config_dir", lambda: tmp_path)
@@ -451,17 +478,17 @@ def test_cli_get_no_range_reads_first_tab_and_pads(monkeypatch):
 
     seen = {}
 
-    def fake_get_range(sid, api_range, value_render):
-        seen["sid"], seen["range"] = sid, api_range
-        return [["a", "b", "c"], ["d"]]  # ragged — get should rectangularise it
+    def fake_batch_get(sid, ranges, value_render):
+        seen["sid"], seen["ranges"] = sid, ranges
+        return [[["a", "b", "c"], ["d"]]]  # ragged — get should rectangularise it
 
     monkeypatch.setattr(cli_google.gsheets_mod, "resolve_sheet", lambda ref: "SID")
     monkeypatch.setattr(cli_google.gsheets_mod, "first_tab", lambda sid: "New biz props")
-    monkeypatch.setattr(cli_google.gsheets_mod, "get_range", fake_get_range)
+    monkeypatch.setattr(cli_google.gsheets_mod, "batch_get", fake_batch_get)
 
     r = CliRunner().invoke(app, ["gsheets", "get", "fleet"])
     assert r.exit_code == 0
-    assert seen["range"] == "'New biz props'"  # first tab, quoted (has spaces)
+    assert seen["ranges"] == ["'New biz props'"]  # first tab, quoted (has spaces)
     # ragged row padded to the widest -> a full TSV rectangle, cut -f safe
     assert r.stdout.splitlines() == ["a\tb\tc", "d\t\t"]
 
@@ -476,13 +503,45 @@ def test_cli_get_bare_tab_vs_full_range(monkeypatch):
     monkeypatch.setattr(cli_google.gsheets_mod, "resolve_sheet", lambda ref: "SID")
     monkeypatch.setattr(
         cli_google.gsheets_mod,
-        "get_range",
-        lambda sid, api_range, value_render: seen.update(range=api_range) or [["x"]],
+        "batch_get",
+        lambda sid, ranges, value_render: seen.update(ranges=ranges) or [[["x"]]],
     )
     CliRunner().invoke(app, ["gsheets", "get", "fleet", "Cars"])
-    assert seen["range"] == "Cars"  # bare tab name -> that tab
+    assert seen["ranges"] == ["Cars"]  # bare tab name -> that tab
     CliRunner().invoke(app, ["gsheets", "get", "fleet", "Jobs!A1:B2"])
-    assert seen["range"] == "Jobs!A1:B2"  # full range passes through untouched
+    assert seen["ranges"] == ["Jobs!A1:B2"]  # full range passes through untouched
+
+
+def test_cli_get_several_ranges_in_one_call(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ko import cli_google
+    from ko.cli import app
+
+    calls = []
+
+    def fake_batch_get(sid, ranges, value_render):
+        calls.append((ranges, value_render))
+        return [[["a", "b"], ["c"]], [], [[1]]]
+
+    monkeypatch.setattr(cli_google.gsheets_mod, "resolve_sheet", lambda ref: "SID")
+    monkeypatch.setattr(cli_google.gsheets_mod, "batch_get", fake_batch_get)
+    argv = ["gsheets", "get", "fleet", "New biz", "Jobs!A9:B9", "Cars!C1", "--raw"]
+
+    r = CliRunner().invoke(app, argv)
+    assert r.exit_code == 0, r.output
+    # each block padded on its own, an empty range still shown, names as the caller typed them
+    assert r.stdout == "==> New biz <==\na\tb\nc\t\n\n==> Jobs!A9:B9 <==\n\n==> Cars!C1 <==\n1\n"
+    assert calls == [(["'New biz'", "Jobs!A9:B9", "Cars!C1"], "UNFORMATTED_VALUE")]
+
+    r = CliRunner().invoke(app, [*argv, "--json"])
+    assert json.loads(r.stdout) == [
+        {"range": "New biz", "rows": [["a", "b"], ["c", ""]]},
+        {"range": "Jobs!A9:B9", "rows": []},
+        {"range": "Cars!C1", "rows": [[1]]},
+    ]
 
 
 def test_cli_alias_list_and_set(monkeypatch, tmp_path):
@@ -525,10 +584,11 @@ def test_cli_get_unknown_name_dies_cleanly(monkeypatch, tmp_path):
 def test_get_info_on_public_sheet():
     # Google's public sample sheet — the SDK uses this in its tutorials
     SAMPLE_ID = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
-    info = gsheets.get_info(SAMPLE_ID)
+    info = gsheets.get_info(SAMPLE_ID, details=True)
     assert info.id == SAMPLE_ID
     assert info.title
-    assert isinstance(info.tabs, list)
+    assert [t.name for t in info.details] == info.tabs
+    assert info.details[0].rows
 
 
 def test_style_requests_house_style():
