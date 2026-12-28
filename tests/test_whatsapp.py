@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
@@ -35,17 +36,21 @@ CHATS = [
 def fake(monkeypatch):
     """Replace the wacli call: records argv, answers from canned data."""
     calls: list[tuple] = []
-    state = {"lock_held": True, "messages": [], "contacts": []}
+    state = {"lock_held": True, "messages": [], "contacts": [], "people": [], "lids": {}}
 
     def run(*args, read_only=True, timeout=120):
         calls.append((args, read_only))
         if args[0] == "doctor":
-            return {"authenticated": True, "lock_held": state["lock_held"], "store": {"last_sync_at": "2020-01-01T00:00:00Z"}}
+            return {"authenticated": True, "lock_held": state["lock_held"], "linked_jid": "15550009@s.whatsapp.net", "store": {"last_sync_at": "2020-01-01T00:00:00Z"}}
         if args[:2] == ("chats", "list"):
             q = args[args.index("--query") + 1].lower() if "--query" in args else ""
             return [c for c in CHATS if q in c["name"].lower()]
         if args[:2] == ("contacts", "search"):
             return state["contacts"]
+        if args[:2] == ("contacts", "resolve"):
+            return [{"lid": a, "phone": state["lids"].get(a, ""), "resolved": a in state["lids"]} for a in args[2:]]
+        if args[:2] == ("groups", "info"):
+            return {"Participants": state["people"]}
         if args[0] == "messages":
             return {"messages": state["messages"]}
         if args[0] == "sync":
@@ -90,6 +95,35 @@ def test_read_is_oldest_first_and_drops_protocol_rows(fake):
     assert msgs[0].when == "2026-01-02 15:00"  # UTC → Sydney (AEDT)
     args = calls[-1][0]
     assert args[args.index("--chat") + 1] == GROUP and calls[-1][1] is True  # read-only
+
+
+def test_read_drops_removed_reactions_and_keeps_undelivered_messages(fake):
+    _, state = fake
+    state["messages"] = [
+        _msg(MsgID="GONE", Text="", ReactionToID="M1"),
+        _msg(MsgID="WAIT", Text="", diagnostic={"kind": "unhandled_payload", "detail": "placeholderMessage"}),
+        _msg(MsgID="LOST", Text="", ReactionToID="M0", ReactionEmoji="👍", DisplayText="Reacted 👍 to message"),
+        _msg(MsgID="YES", Text="", ReactionToID="M1", ReactionEmoji="👍", DisplayText="Reacted 👍 to ship it\ntoday?"),
+    ]
+    assert [m.id for m in whatsapp.read("project team")] == ["YES", "LOST", "WAIT"]
+    out = CliRunner().invoke(app, ["wa", "read", "project team"]).stdout.splitlines()
+    assert out[0].endswith("Alice: ↩ “ship it today?” reacted 👍")
+    assert out[1].endswith("Alice: reacted 👍")
+    assert out[2].endswith("Alice: [no content here]")
+
+
+@pytest.mark.parametrize(("failure", "says", "code"), [
+    *((f"download failed with status code {n}", "deleted this file", "not_found") for n in (403, 404, 410)),
+    ("download failed with status code 500", "status code 500", "error"),
+])
+def test_an_expired_file_says_so(monkeypatch, failure, says, code):
+    def run(*args, **kw):
+        raise whatsapp.WaError(failure)
+
+    monkeypatch.setattr(whatsapp, "_run", run)
+    with pytest.raises(whatsapp.WaError, match=says) as e:
+        whatsapp.download(GROUP, "M1", "/tmp/")
+    assert e.value.code == code
 
 
 def test_read_from_sender_resolves_contact(fake):
@@ -149,7 +183,7 @@ def test_send_syncs_first_without_follow(fake, monkeypatch):
     state["lock_held"] = False
     whatsapp.send(GROUP, "hi")
     ops = [c[0][0] for c in calls if c[0][0] != "doctor"]
-    assert ops == ["sync", "send"]  # wacli #580: a bare send loses the offline backlog
+    assert ops == ["sync", "send"]  # wacli #580: before 0.30 a bare send lost the offline backlog
     assert calls[-1][1] is False
 
 
@@ -179,6 +213,124 @@ def test_route_bare_and_chat_shortcut():
     assert cli._route(["wa", "everx", "-n", "5"]) == ["wa", "read", "everx", "-n", "5"]
     assert cli._route(["wa", "--from", "alice"]) == ["wa", "read", "--from", "alice"]
     assert cli._route(["wa", "search", "x"]) == ["wa", "search", "x"]
+
+
+def _team(state) -> None:
+    """Five in the group: KO, two Als, Bo with no saved name, and Cy known only by a private id."""
+    rows = [(9000001, 15550001, "Al Khan"), (9000002, 15550002, "Al Shah"), (9000003, 15550003, ""),
+            (9000004, None, "Cy O'Neil"), (9000009, 15550009, "Kay")]
+    for lid, phone, name in rows:
+        jid = f"{lid}@lid"
+        pn = f"{phone}@s.whatsapp.net" if phone else ""
+        state["people"].append({"JID": jid, "LID": jid, "PhoneNumber": pn, "IsAdmin": lid == 9000001, "DisplayName": ""})
+        state["contacts"].append({"jid": pn or jid, "name": name or str(phone), "alias": ""})
+        if pn:
+            state["lids"][jid] = pn
+
+
+def test_who_lists_tags_and_keeps_numbers_back(fake):
+    _team(fake[1])
+    r = CliRunner().invoke(app, ["wa", "who", "project team"])
+    assert r.stdout.splitlines() == ["@Al Khan\tadmin", "@Al Shah\t", "@Cy O'Neil\t", "@Kay\tme"]
+    assert "1 more with no saved name" in r.stderr and "1555" not in r.output
+    r = CliRunner().invoke(app, ["wa", "who", "project team", "--phones"])
+    assert "@15550003\t\t15550003" in r.stdout and "@Cy O'Neil\t\t" in r.stdout
+    rows = json.loads(CliRunner().invoke(app, ["wa", "who", "project team", "--json"]).stdout)
+    assert "1555" not in str(rows) and {"tag": "", "name": "", "admin": False, "me": False} in rows
+    rows = json.loads(CliRunner().invoke(app, ["wa", "who", "project team", "--json", "--phones"]).stdout)
+    assert {"tag": "@15550003", "name": "", "admin": False, "me": False, "phone": "15550003"} in rows
+    assert CliRunner().invoke(app, ["wa", "who", ALICE]).exit_code == 2  # one person, not a group
+
+
+def test_every_tag_who_lists_works(fake):
+    _, state = fake
+    names = ["🌟Sam Lee", "3M Rep", "(Site) Dan", "Bo_b", "Dee (Site)", "Cy", "J.R. Fox", ""]
+    for n, name in enumerate(names):
+        jid = f"800000{n}@lid"
+        state["people"].append({"JID": jid, "LID": jid, "PhoneNumber": f"6146600000{n}@s.whatsapp.net"})
+        state["contacts"].append({"jid": f"6146600000{n}@s.whatsapp.net", "name": name})
+    for p in whatsapp.people(GROUP):
+        said = f"@{p.name or p.number}"
+        for text in (said, f"👋{said}, hi", f"_{said}_", f"{said}{said}"):
+            body, who = whatsapp.tag(GROUP, text)
+            assert who == [p] and body == text.replace(said, "@" + p.jid.split("@")[0])
+
+
+@pytest.mark.parametrize(("text", "sent", "ids"), [
+    ("@Al Khan can you look?", "@9000001 can you look?", ["9000001"]),
+    ("hi @shah, and @cy: ok", "hi @9000002, and @9000004: ok", ["9000002", "9000004"]),  # one word is enough when it's clear
+    ("@Cy O'Neil's turn", "@9000004's turn", ["9000004"]),  # known only by a private id
+    ("(@+15550003) @9000003", "(@9000003) @9000003", ["9000003"]),  # no saved name: by number; tagged once
+    ("@+1 555 0003 ok", "@9000003 ok", ["9000003"]),
+    ("thanks—@Cy @cy, Please look @5pm, a@b.com", "thanks—@9000004 @9000004, Please look @5pm, a@b.com", ["9000004"]),
+])
+def test_tag_turns_names_into_ids(fake, text, sent, ids):
+    _team(fake[1])
+    body, who = whatsapp.tag(GROUP, text)
+    assert (body, [p.jid for p in who]) == (sent, [f"{i}@lid" for i in ids])
+
+
+@pytest.mark.parametrize(("text", "says"), [
+    ("@Al hello", "could be 2 people: @Al Khan, @Al Shah"),
+    ("@Zed hello", "nobody in this group is called @Zed. Here: @Al Khan"),
+    ("@Shah Jones hello", "did you mean @Al Shah"),  # someone else's surname: don't tag Al Shah
+    ("@Shah  Jones hello", "did you mean @Al Shah"),
+    ("@Kay Jones hello", 'did you mean @Kay? If so, put a comma after the name: "@Kay, Jones"'),  # saved by one word
+    ("👋@🌟Zed", "nobody in this group is called @🌟Zed"),
+    ("@19995550000 hello", "nobody in this group has the number"),
+    ("@+1 999 555 0000 hello", "nobody in this group has the number"),
+])
+def test_an_unclear_tag_stops_the_send(fake, monkeypatch, text, says):
+    calls, state = fake
+    _team(state)
+    monkeypatch.setenv("KO_WA_SEND", "1")
+    r = CliRunner().invoke(app, ["wa", "send", "project team", text, "--yes"])
+    assert r.exit_code != 0 and says in r.stderr
+    assert not [c for c in calls if c[0][0] in ("send", "sync")]
+
+
+def test_send_tags_and_shows_who_first(fake, monkeypatch):
+    calls, state = fake
+    _team(state)
+    monkeypatch.setenv("KO_WA_SEND", "1")
+    send = ["wa", "send", "project team", "@Al Khan and @Cy, done"]
+    r = CliRunner().invoke(app, send)
+    assert r.exit_code == 2 and "tagging Al Khan, Cy O'Neil" in r.stderr and calls[-1][0][0] != "send"
+    assert CliRunner().invoke(app, [*send, "--yes"]).exit_code == 0
+    assert calls[-1][0] == ("send", "text", "--to", GROUP, "--message", "@9000001 and @9000004, done",
+                            "--mention", "9000001@lid", "--mention", "9000004@lid")
+
+
+def test_send_leaves_other_ats_alone(fake, monkeypatch):
+    calls, _ = fake
+    monkeypatch.setenv("KO_WA_SEND", "1")
+    plain = "a@b.com, https://x.com/@me, x.com/@me, 3 @ $5"
+    for argv in (["project team", plain], ["project team", "@types/node", "--no-tags"], [ALICE, "@Al hi"]):
+        assert CliRunner().invoke(app, ["wa", "send", *argv, "--yes"]).exit_code == 0
+        assert calls[-1][0][-1] == argv[1]
+    assert not [c for c in calls if c[0][0] == "groups"]
+
+
+def test_a_caption_cannot_tag(fake, monkeypatch, tmp_path):
+    calls, state = fake
+    _team(state)
+    monkeypatch.setenv("KO_WA_SEND", "1")
+    (tmp_path / "a.pdf").write_text("x")
+    r = CliRunner().invoke(app, ["wa", "send", "project team", "@Al Khan", "--file", str(tmp_path / "a.pdf"), "--yes"])
+    assert r.exit_code == 2 and "caption can't tag" in r.stderr
+    assert not [c for c in calls if c[0][0] == "send"]
+
+
+def test_read_shows_names_for_tags(fake):
+    _, state = fake
+    _team(state)
+    state["messages"] = [
+        _msg(MsgID="B", Text="ok", quoted_text="@9000001 @15550009 ship?"),
+        _msg(MsgID="A", Text="@9000001 @9000004 @9000009 @8888888 call 9000001"),
+    ]
+    a, b = whatsapp.read("project team")
+    assert a.text == "@Al Khan @Cy O'Neil @me @8888888 call 9000001"  # unknown ids and plain numbers stay
+    assert b.reply_to == "@Al Khan @me ship?"
 
 
 @pytest.mark.skipif(not shutil.which("wacli"), reason="wacli not installed")

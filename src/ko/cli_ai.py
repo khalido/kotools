@@ -1990,8 +1990,8 @@ wa_mod = lazy("whatsapp")
 wa_app = _NetTyper(
     help=(
         "WhatsApp via wacli (a linked device; `wacli auth` once). Bare `ko wa` lists recent chats; "
-        "`ko wa <chat>` reads one; also search, get (a file; -t transcribes), send, me (message KO), "
-        "sync. Reads wacli's local archive, syncing first (~8s) when it's over 15 min old "
+        "`ko wa <chat>` reads one; also search, who (a group's people), get (a file; -t transcribes), "
+        "send, me (message KO), sync. Reads wacli's local archive, syncing first (~8s) when it's over 15 min old "
         "(`\\[whatsapp] sync_after`); "
         "`ko wa sync` for the very latest. Anything else (reactions, polls, groups, edits): `wacli --help`."
     ),
@@ -2029,6 +2029,7 @@ def _wa_line(m, *, chat: bool) -> str:
         flag = " -t" if m.media == "audio" else ""  # voice notes: transcribe straight away
         body = f"{body} [{what} → ko wa get {m.chat_jid} {m.id}{flag}]".strip()
     fwd = " (fwd)" if m.forwarded else ""
+    body = body or "[no content here]"
     return f"{m.when}  {who}{fwd}: {body}"
 
 
@@ -2096,6 +2097,30 @@ def wa_search(
         typer.echo(_wa_line(m, chat=True))
 
 
+@wa_app.command("who")
+def wa_who(
+    group: str = typer.Argument(..., help="the group: part of its name, or its JID"),
+    phones: bool = typer.Option(False, "--phones", help="phone numbers too, and people with no saved name"),
+    as_json: bool = _WA_JSON,
+) -> None:
+    """Who is in a group (TSV): the @Name that tags each person in `ko wa send`, then admin or me."""
+    found = wa_mod.people(wa_mod.resolve_chat(group))
+    unnamed = sum(not p.name for p in found)
+    if as_json:
+        _emit_json([
+            {"tag": f"@{p.name}" if p.name else f"@{p.number}" if phones else "", "name": p.name, "admin": p.admin, "me": p.me}
+            | ({"phone": p.phone} if phones else {})
+            for p in found
+        ])
+        return
+    for p in found:
+        if p.name or phones:
+            role = ", ".join(r for r, on in (("me", p.me), ("admin", p.admin)) if on)
+            typer.echo("\t".join([_tsv_cell(f"@{p.name or p.number}"), role, *([p.phone] if phones else [])]))
+    if unnamed and not phones:
+        typer.echo(f"({unnamed} more with no saved name; --phones lists them)", err=True)
+
+
 @wa_app.command("get")
 def wa_get(
     chat: str = typer.Argument(..., help="the chat (JID as printed by read/search, or part of its name)"),
@@ -2128,6 +2153,7 @@ def wa_send(
     text: str = typer.Argument("", help="message text, or the caption with --file; `-` reads stdin"),
     file: Path = typer.Option(None, "--file", help="send a picture, video or document", exists=True, dir_okay=False),
     reply_to: str = typer.Option(None, "--reply-to", help="message id to quote"),
+    no_tags: bool = typer.Option(False, "--no-tags", help="send every @ as plain text"),
     yes: bool = typer.Option(False, "--yes", "-y", help="skip the confirm (required when not a TTY)"),
     as_json: bool = _WA_JSON,
 ) -> None:
@@ -2136,26 +2162,30 @@ def wa_send(
 
     Formatting: *bold*  _italic_  ~strike~  `code`  ```block```
     Line starts: `- ` bullet, `1. ` numbered, `> ` quote
+    Tag people in a group: `@Name` as `ko wa who <group>` lists them; an unknown or unclear name stops the send
     Picture: `ko wa send <chat> "caption" --file pic.jpg`"""
     wa_mod.require_send()  # before resolving, so a disabled send fails fast
     if text == "-":
         text = sys.stdin.read()
     target = wa_mod.resolve_chat(to)
     label = f"{target.name} ({target.jid})" if hasattr(target, "jid") else target
+    body, tags = (text, []) if no_tags or not wa_mod.has_tags(target, text) else wa_mod.tag(target, text)
+    wa_mod.check_caption(file, tags)
+    tagging = f", tagging {', '.join(p.name or p.number for p in tags)}" if tags else ""
     if not yes:
         preview = text if len(text) <= 200 else text[:200] + "…"
         what = f"{file.name} with caption {preview!r}" if file and text else file.name if file else repr(preview)
-        prompt = f"send to {label}: {what}?"
+        prompt = f"send to {label}{tagging}: {what}?"
         if sys.stdin.isatty():
             typer.confirm(prompt, abort=True)
         else:
             typer.echo(f"{prompt} refusing without a TTY — pass --yes", err=True)
             raise typer.Exit(2)
-    result = wa_mod.send(target, text, file=str(file) if file else None, reply_to=reply_to)
+    result = wa_mod.send(target, body, file=str(file) if file else None, reply_to=reply_to, tags=tags)
     if as_json:
         _emit_json(result)
         return
-    typer.echo(f"sent to {label}", err=True)
+    typer.echo(f"sent to {label}{tagging}", err=True)
     if result.get("store_warning"):
         typer.echo(f"sent, but not recorded locally: {result['store_warning']} — don't resend", err=True)
 

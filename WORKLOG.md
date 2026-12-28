@@ -2,6 +2,18 @@
 
 Newest first. Big picture only — git commits have the detail; candidate ideas and decisions live in `docs/ideas.md`.
 
+## 2026-12-28 — `ko wa`: tagging people
+
+Asked for after another project's agent had to call `wacli send --mention` directly, round ko's send gate and confirm. `ko wa who` asks WhatsApp for the group's people (`wacli groups info`, live only, 1.4 to 2.6 s); names come from saved contacts, since `DisplayName` is empty. In nine groups every member had a phone number; in the small ones everyone had a name, in one of 262 only 152 did. A tag is `@<id>` in the text plus `--mention <jid>`, with the JID as the group lists it (a LID in all nine), which is how tags made on the phone are stored.
+
+**Never a guess, never silent plain text.** The whole saved name wins, longest first ("@Al Khan" over "@Al"). One word is enough when only one person has it, unless a different capitalised word follows: "@Al Jones" must not tag Al Shah. The same goes for someone saved by one word: "@Cy Jones" must not tag Cy. That also stops "@Cy Please…"; a comma after the name gets through. Every @ outside a link or email address counts as a tag, whatever is around it ("👋@Cy", "_@Cy_"), except before a price, a time or a short number. `wacli send file` has no `--mention`, so a tag in a caption is an error. The archive doesn't record tags on messages sent through wacli (`mentioned_jids` is empty), so it can't prove one worked: look on the phone.
+
+## 2026-12-28 — `ko wa` check-up
+
+Checked against wacli 0.31 (built on 0.28) and the local archive. Of the last 20,000 messages, 496 printed as blank lines: 458 that wacli has no content for, 38 removed reactions. Undelivered messages (`placeholderMessage`) were dropped as protocol noise. A reaction's target is only in wacli's `DisplayText`, so it is read from there into `reply_to`.
+
+**Expired files can't be recovered.** All 23 failed downloads were files past WhatsApp's retention, 22 of them voice notes. Files up to 13 days old downloaded; the voice notes tried at 20 and 28 days and the image at 45 were gone, an image at 28 wasn't. wacli's new `--retry-on-phone` failed on all seven files tried: six with "invalid media hmac", one no longer on the phone. The phone re-uploads under a key the message doesn't carry (openclaw/wacli#462, closed but still reported on 2026-12-26). It was built, tried and removed; the way out is downloading files before they expire.
+
 ## 2026-12-27 — `ko gsheets get` reads several ranges
 
 Of 215 logged `get` calls since mid-November, 154 came in bursts reading different parts of one sheet within a minute. `get` now takes any number of ranges or tabs and sends one `batch_get`; a single range goes the same way and prints as before. Several ranges print under `==> range <==` lines, as `head` does with several files, and `--json` is a list of `{range, rows}` (a list, not an object, so a range asked twice isn't lost). One bad range fails the whole call, and Google's error names it.

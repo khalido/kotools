@@ -1,4 +1,4 @@
-# Handover — 2026-12-27
+# Handover — 2026-12-28
 
 Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's open.
 
@@ -48,9 +48,11 @@ Read CLAUDE.md first, then this. History lives in WORKLOG; this is only what's o
 
 ## `ko wa`: things the code can't tell you
 
-- wacli (`brew install openclaw/tap/wacli`, v0.28.0) is linked to KO's account. Its store is `~/.wacli`. KO sometimes runs `wacli sync --follow` in the Rex session named "wacli"; while it runs, ko never syncs and sends go through it.
+- wacli (`brew install openclaw/tap/wacli`, v0.31.0) is linked to KO's account. Its store is `~/.wacli`. KO sometimes runs `wacli sync --follow` in the Rex session named "wacli"; while it runs, ko never syncs and sends go through it.
 - wacli never syncs on its own. ko syncs before a read when wacli's `last_sync_at` is over `[whatsapp] sync_after` minutes old (default 15, ~8 s).
-- wacli issue #580 (open): a send with no sync running acks the offline backlog without storing it. That's why `send`/`me` sync first. `get` fetches files without a WhatsApp connection, so it's safe.
+- wacli #580 (a send with no sync running lost the offline backlog) is fixed since 0.30. `send`/`me` still sync first; dropping that would cut a send's ~12 s, but it needs one real test send, KO's call.
+- Tagging (`ko wa send <group> "@Name …"`, `ko wa who`) is built and checked against tags made on the phone, but no tag has been sent through ko yet: KO's call.
+- WhatsApp deletes files after a few weeks and the phone can't re-send them (WORKLOG 2026-12-28). Voice notes nobody fetched in time are lost to ko.
 - Notes to self (`ko wa me`) don't notify on KO's phone: a record, not an alert. Chota sending would be the alert route.
 - `GatewayChatModel` overrides private pydantic-ai methods (video and audio parts): recheck on upgrades with `ko yt -s` and `ko wa get … -t`.
 - Per-project use: a CLAUDE.md line naming the exact chat, e.g. `WhatsApp: group "SFL MES"; check with ko wa "SFL MES" --since 1d`.

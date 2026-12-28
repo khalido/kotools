@@ -18,8 +18,12 @@ Cut a release with the repo's `/release` skill.
 - `ko papers` takes a free `OPENALEX_API_KEY` ($1 a day, about 1,000 searches; OpenAlex now allows about 100 without one). A spent budget or a bad key fails at once and says what to do.
 - `ko papers search --semantic` finds papers by meaning: give it a plain question or a pasted abstract (at most 50 results, closest first).
 - `ko papers get`, `cites` and `refs` mark retracted papers: the title starts with RETRACTED, and `--json` has `is_retracted`. When `get` or `ko fetch <doi>` returns the text, the notice is on stderr (`warning` in `ko fetch --json`). `search` leaves them out.
+- `ko wa send <group> "@Name …"` tags people. The confirm step shows who; a name that matches nobody, or more than one person, stops the send and lists the choices (`--no-tags` sends the @ as plain text). A file's caption can't tag.
+- `ko wa who <group>` lists a group's people and the @Name that tags each; `--phones` adds numbers.
 
 ### Changed
+- `ko wa read` and `search` show tags by name (`@me` for you) instead of digits.
+- `ko wa`: a reaction shows the message it's on, a message with no content here says so instead of printing a blank line, messages WhatsApp hasn't delivered to this device yet are no longer hidden, and removed reactions are left out. `ko wa get` says when WhatsApp has deleted a file.
 - `ko gsheets get` takes several ranges or tabs and reads them in one call, each under a `==> range <==` line (`--json`: a list of `{range, rows}`). One range prints as before.
 - `ko gsheets info` shows each tab's shape: grid size, hidden, frozen rows and columns, and how many merges, charts, tables, filters, protected or banded ranges and colour rules it has. `--json` keeps `tabs` and adds `details`.
 - `ko papers search` matches titles, abstracts and keywords instead of full text, and includes conference papers, books, reports and theses: "attention is all you need" now finds the paper. `--type` takes the new types; `refs` covers the first 100 references (was 50).
