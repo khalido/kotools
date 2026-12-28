@@ -479,17 +479,18 @@ def search(
 ) -> list[Message]:
     """Full-text search of the local archive, newest first: all chats, or only the given ones.
     Protocol rows left out."""
-    merged: list[Message] = []
+    rows: list[dict] = []
     for chat in _chat_list(chats) or [None]:
-        args = ["messages", "search", "--limit", str(n)]
+        args = ["messages", "search", "--limit", "1000000"]  # every match: wacli ranks by relevance, not date
         if chat:
             args += ["--chat", _jid(resolve_chat(chat))]
         if sender:
             args += ["--from", resolve_contact(sender)]
         if since:
             args += ["--after", after(since)]
-        merged += _messages((_run(*args, "--", query) or {}).get("messages") or [])
-    return sorted(merged, key=lambda m: m.when, reverse=True)[:n]
+        rows += (_run(*args, "--", query) or {}).get("messages") or []
+    rows = [r for r in rows if not _is_noise(r)]
+    return _messages(sorted(rows, key=lambda r: r["Timestamp"], reverse=True)[:n])
 
 
 # wacli's --retry-on-phone can't help: phones re-upload under an unknown key (wacli #462)

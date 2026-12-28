@@ -34,6 +34,7 @@ Cut a release with the repo's `/release` skill.
 - New `ko publish` sites on a custom domain no longer stay live on `*.workers.dev` too.
 
 ### Fixed
+- `ko wa search` shows the newest matches. It showed wacli's most relevant ones sorted by date, so recent messages were often missing.
 - `ko fetch` warns when the publisher marks an article as paid: you may have only the free preview (`warning` in `--json`). It used to return a paid Substack post's preview as if it were the whole post.
 - `ko fetch` leaves out reader comments on Substack posts; they followed the post with nothing to mark them.
 - `ko x` remembers author names for 30 days, so a list, search or timeline stops paying 1 cent per author on every read.

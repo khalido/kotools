@@ -12,6 +12,8 @@ Asked for after another project's agent had to call `wacli send --mention` direc
 
 Checked against wacli 0.31 (built on 0.28) and the local archive. Of the last 20,000 messages, 496 printed as blank lines: 458 that wacli has no content for, 38 removed reactions. Undelivered messages (`placeholderMessage`) were dropped as protocol noise. A reaction's target is only in wacli's `DisplayText`, so it is read from there into `reply_to`.
 
+**Search missed recent messages.** `wacli messages search` orders by relevance (bm25), so `--limit 20` returned the 20 best matches and ko sorted those by date: of the 20 newest matches for "thanks" it showed one, for "ok" none. ko now asks for every match and cuts after sorting (0.08 s for 720 matches).
+
 **Expired files can't be recovered.** All 23 failed downloads were files past WhatsApp's retention, 22 of them voice notes. Files up to 13 days old downloaded; the voice notes tried at 20 and 28 days and the image at 45 were gone, an image at 28 wasn't. wacli's new `--retry-on-phone` failed on all seven files tried: six with "invalid media hmac", one no longer on the phone. The phone re-uploads under a key the message doesn't carry (openclaw/wacli#462, closed but still reported on 2026-12-26). It was built, tried and removed; the way out is downloading files before they expire.
 
 ## 2026-12-27 — `ko gsheets get` reads several ranges

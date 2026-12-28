@@ -126,6 +126,18 @@ def test_an_expired_file_says_so(monkeypatch, failure, says, code):
     assert e.value.code == code
 
 
+def test_search_shows_the_newest_matches(fake):
+    calls, state = fake
+    state["messages"] = [  # wacli: most relevant first
+        _msg(MsgID="OLD", Timestamp="2026-01-01T00:00:00Z"),
+        _msg(MsgID="NEW", Timestamp="2026-01-03T00:00:09Z"),
+        _msg(MsgID="MID", Timestamp="2026-01-03T00:00:01Z"),
+    ]
+    assert [m.id for m in whatsapp.search("hello", n=2)] == ["NEW", "MID"]
+    args = next(c[0] for c in calls if c[0][:2] == ("messages", "search"))
+    assert int(args[args.index("--limit") + 1]) > 100_000  # all of them, or the newest can be missing
+
+
 def test_read_from_sender_resolves_contact(fake):
     calls, state = fake
     state["contacts"] = [{"jid": ALICE, "name": "Alice Smith"}]
